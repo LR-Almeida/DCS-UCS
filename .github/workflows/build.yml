@@ -12,7 +12,53 @@ permissions:
   contents: write
 
 jobs:
+  # Standalone UCS-Server for Linux x64 (VPS / home server), smoke-tested on the runner
+  server-linux:
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish and package
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then v="${GITHUB_REF_NAME#v}"; else v="0.1.11-alpha"; fi
+          dotnet publish src/UCS.Server/UCS.Server.csproj -c Release -r linux-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:Version=$v -o DCS-UCS-Server
+          rm -f DCS-UCS-Server/*.pdb
+          mkdir -p DCS-UCS-Server/Server-Files
+          cp src/Lua/UCS-ServerHook.lua Server-Files/UCS-AutoConnect.cfg DCS-UCS-Server/Server-Files/
+          cp Server-Files/SERVER-README.txt README.md LICENSE PRIVACY.md DCS-UCS-Server/
+          chmod +x DCS-UCS-Server/UCS-Server
+          tar -czf DCS-UCS-Server-$v-linux-x64.tar.gz DCS-UCS-Server
+          ls -la DCS-UCS-Server
+
+      - name: Smoke test
+        run: |
+          cd DCS-UCS-Server
+          ./UCS-Server --help
+          echo '{ "DetectPublicIp": false, "CheckForUpdates": false }' > /tmp/ucs-test.json
+          timeout -s INT 6 ./UCS-Server --port 5199 --config /tmp/ucs-test.json < /dev/null > /tmp/ucs.out 2>&1 || true
+          cat /tmp/ucs.out
+          grep -q "listening on udp://" /tmp/ucs.out
+          grep -q "Server stopped" /tmp/ucs.out
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-linux
+          path: DCS-UCS-Server-*-linux-x64.tar.gz
+
   build:
+    needs: server-linux
     runs-on: windows-latest
     env:
       DOTNET_NOLOGO: true
@@ -34,7 +80,7 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart('v') } else { $v = "0.1.10-alpha" }
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart('v') } else { $v = "0.1.11-alpha" }
           "value=$v" >> $env:GITHUB_OUTPUT
 
       - name: Publish executables
@@ -145,10 +191,27 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path publish/* -DestinationPath DCS-UCS-portable-${{ steps.version.outputs.value }}.zip
 
+      - name: Standalone server zip (Windows)
+        shell: pwsh
+        run: |
+          $d = "server-win/DCS-UCS-Server"
+          New-Item -ItemType Directory -Force "$d/Server-Files" | Out-Null
+          Copy-Item publish/UCS-Server.exe, README.md, LICENSE, PRIVACY.md, Server-Files/SERVER-README.txt $d/
+          Copy-Item publish/Server-Files/* "$d/Server-Files/"
+          Compress-Archive -Path $d -DestinationPath DCS-UCS-Server-${{ steps.version.outputs.value }}-win-x64.zip
+          Get-ChildItem -Recurse server-win | Select-Object FullName
+
+      - name: Standalone server (Linux, from the server-linux job)
+        uses: actions/download-artifact@v7
+        with:
+          name: server-linux
+          path: .
+
       - name: SHA-256 checksums (used by the in-app updater)
         shell: pwsh
         run: |
           $files = @(Get-ChildItem installer/Output/*.exe) + @(Get-ChildItem DCS-UCS-portable-*.zip) +
+                   @(Get-ChildItem DCS-UCS-Server-*.zip, DCS-UCS-Server-*.tar.gz) +
                    @(Get-Item publish/UCS-Client.exe, publish/UCS-Server.exe, publish/UCS-ProfileGen.exe)
           $lines = $files | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
           # LF line endings so "sha256sum -c SHA256SUMS.txt" works too
@@ -165,6 +228,8 @@ jobs:
             publish/UCS-ProfileGen.exe
             installer/Output/*.exe
             DCS-UCS-portable-*.zip
+            DCS-UCS-Server-*.zip
+            DCS-UCS-Server-*.tar.gz
             SHA256SUMS.txt
 
       - name: GitHub Release
@@ -180,4 +245,6 @@ jobs:
             publish/UCS-ProfileGen.exe
             installer/Output/*.exe
             DCS-UCS-portable-*.zip
+            DCS-UCS-Server-*.zip
+            DCS-UCS-Server-*.tar.gz
             SHA256SUMS.txt

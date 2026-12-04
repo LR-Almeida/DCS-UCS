@@ -87,7 +87,11 @@ Settings are stored in `client_config.json` (next to the exe, or `%APPDATA%\DCS-
 
 ## Hosting a UCS server
 
-1. Run `UCS-Server.exe` (from the installer or the portable zip). On first run it creates `server_config.json`:
+The server does not need DCS. Besides the installer, each release has a **standalone server** download:
+`DCS-UCS-Server-<version>-win-x64.zip` (Windows) and `DCS-UCS-Server-<version>-linux-x64.tar.gz` (Linux x64,
+for a VPS or home server: `./UCS-Server`, systemd example in its `SERVER-README.txt`).
+
+1. Run `UCS-Server.exe` (from the installer, the portable zip or the standalone server zip). On first run it creates `server_config.json`:
    ```json
    {
      "BindAddress": "0.0.0.0",

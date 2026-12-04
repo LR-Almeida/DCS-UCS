@@ -527,7 +527,8 @@ public sealed class SyncEngine : IDisposable
             {
                 if (!int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var arg)) continue;
                 if (!_profile.Args.ContainsKey(arg) || double.IsNaN(val) || double.IsInfinity(val)) continue;
-                if (_localValues.TryGetValue(arg, out var cur) && Math.Abs(cur - val) <= 0.01) continue;
+                // half of the smallest selector step (UH-60L radio mode/power selectors move 0.01 per position)
+                if (_localValues.TryGetValue(arg, out var cur) && Math.Abs(cur - val) < 0.004) continue;
                 _localValues[arg] = val;
                 entries.Add($"{arg}={val.ToString("0.###", CultureInfo.InvariantCulture)}");
             }

@@ -136,7 +136,7 @@ internal sealed class SyncServer
             }
             PublicAddress = $"{pub}:{port}";
             Log("INFO", $"PUBLIC address: {PublicAddress}   <- give this to players over the internet");
-            Log("INFO", $"Internet players need UDP {port} open in the Windows Firewall and forwarded on your router" +
+            Log("INFO", $"Internet players need UDP {port} open in the {(OperatingSystem.IsWindows() ? "Windows Firewall" : "firewall")} and forwarded on your router" +
                         (routerTarget != null ? $" to {routerTarget}." : "."));
             Log("INFO", "If it still fails, your ISP may use CGNAT (no public IP of your own) - use a VPN such as Tailscale/ZeroTier/Radmin.");
         }

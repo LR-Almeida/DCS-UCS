@@ -60,6 +60,12 @@ public static partial class ExternalStateParser
         foreach (var file in Directory.EnumerateFiles(scriptsDir, "*.lua", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
         {
             var rel = Path.GetRelativePath(scriptsDir, file);
+            if (GunnerFileRegex().IsMatch(Path.GetFileName(file)))
+            {
+                keys ??= AxisCommandParser.EvaluateCommandDefs(scriptsDir, warnings);
+                if (ParseGunnerRoe(file, keys) is { } roe) groups.Add(roe);
+                continue;
+            }
             if (ExcludedFileRegex().IsMatch(rel)) continue;
             string text;
             try { text = File.ReadAllText(file); } catch { continue; }
@@ -120,5 +126,86 @@ public static partial class ExternalStateParser
             groups.Add(new ExternalGroup { Args = args, Commands = commands, Prefer = prefer.Count > 0 ? prefer : null });
         }
         return groups;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // AI door gunners (AH-6J / MH-6J): each PC runs its own gunner simulation, so a seat that never got
+    // the ROE key keeps its gunners stowed (field test 2026-12-03). Only the ROE toggle is synced: it is
+    // the one state the crew shares; aim and shots stay local to each simulation. The ROE draw arguments
+    // are not literals: they are parameters of a factory (create_gunner(..., roe_arg, ...)), resolved from
+    // its calls.
+    // ---------------------------------------------------------------------------------------------
+    [GeneratedRegex(@"gunner", RegexOptions.IgnoreCase)]
+    private static partial Regex GunnerFileRegex();
+
+    [GeneratedRegex(@"(^|[._])roe($|_)", RegexOptions.IgnoreCase)]
+    private static partial Regex RoeCommandRegex();
+
+    [GeneratedRegex(@"set_aircraft_draw_argument_value\s*\(\s*\w+\.(\w+)\s*,")]
+    private static partial Regex FieldDrawArgRegex();
+
+    [GeneratedRegex(@"function\s+([\w\.:]+)\s*\(([^)]*)\)")]
+    private static partial Regex FunctionDefRegex();
+
+    internal static ExternalGroup? ParseGunnerRoe(string file, Dictionary<string, int> keys)
+    {
+        string text;
+        try { text = File.ReadAllText(file); } catch { return null; }
+        text = Regex.Replace(text, @"--.*$", "", RegexOptions.Multiline);
+
+        var roeKeys = ListenRegex().Matches(text).Select(m => m.Groups[1].Value)
+            .Where(n => RoeCommandRegex().IsMatch(n["Keys.".Length..])).Distinct().ToList();
+        var commands = roeKeys.Select(n => keys.TryGetValue(n, out var id) ? id : -1).Where(id => id > 0).Distinct().ToList();
+        if (commands.Count != 1) return null;   // one ROE toggle, or nothing (never guess)
+
+        var args = new SortedSet<int>();
+        foreach (var field in FieldDrawArgRegex().Matches(text).Select(m => m.Groups[1].Value).Distinct())
+        {
+            if (!RoeCommandRegex().IsMatch(field.Replace("_arg", "", StringComparison.OrdinalIgnoreCase))) continue;
+            // the parameter that fills the field: "roe_arg = roe_arg" in the factory
+            var param = Regex.Match(text, @"(?<![\w\.])" + Regex.Escape(field) + @"\s*=(?!=)\s*(\w+)") is { Success: true } a
+                ? a.Groups[1].Value : field;
+            foreach (Match def in FunctionDefRegex().Matches(text))
+            {
+                var pars = def.Groups[2].Value.Split(',').Select(p => p.Trim()).ToList();
+                var idx = pars.IndexOf(param);
+                if (idx < 0) continue;
+                var name = def.Groups[1].Value;
+                foreach (Match call in Regex.Matches(text, @"(?<![\w\.:])" + Regex.Escape(name) + @"\s*\("))
+                {
+                    if (call.Index == def.Groups[1].Index) continue;   // the definition itself
+                    var callArgs = SplitCallArgs(text, call.Index + call.Length);
+                    if (idx < callArgs.Count && int.TryParse(callArgs[idx].Trim(), out var arg) && arg >= 0) args.Add(arg);
+                }
+            }
+        }
+        if (args.Count == 0) return null;
+        var cmd = commands[0];
+        return new ExternalGroup
+        {
+            Args = args.ToList(),
+            Commands = [cmd],
+            Prefer = args.ToDictionary(a => a, _ => new List<int> { cmd }),
+        };
+    }
+
+    // Top-level arguments of a call, from just after its "(" (tables and nested calls kept whole)
+    private static List<string> SplitCallArgs(string text, int start)
+    {
+        var list = new List<string>();
+        var depth = 0;
+        var from = start;
+        for (var i = start; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is '(' or '{' or '[') depth++;
+            else if (c is ')' or '}' or ']')
+            {
+                if (depth == 0) { list.Add(text[from..i]); return list; }
+                depth--;
+            }
+            else if (c == ',' && depth == 0) { list.Add(text[from..i]); from = i + 1; }
+        }
+        return list;
     }
 }

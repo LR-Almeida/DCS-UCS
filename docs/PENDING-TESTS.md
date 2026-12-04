@@ -177,3 +177,36 @@ real calibrate/injectFlight code against a simulated OH-6A collective.
 - [ ] OH-6A, seat swap with both collectives down: log shows "collective uses command 2004 (inverted)"
 - [ ] Copilot collective follows the pilot's in the right direction after several seat swaps
 - [ ] No "calibrating again" loop while the pilot moves the collective normally
+
+## Third-party server + trim hand-over with stick input (field test 2026-12-03, 0.1.10 with Pedro)
+
+Logs in `test-logs\2026-12-03-Pedro` (Chimera server, UH-60L / MH-6J / OH-6A).
+
+- [x] Two clients on a third-party DCS server pair under `MP:<player 1 name>/<mission>` (UH-60L, MH-6J, OH-6A)
+- [x] UH-60L calibration: collective 2087 inverted, roll 2002, yaw 2003, pitch 2001; trim hand-over (pitch, roll)
+- [x] MH-6J: 11 control hand-overs, trim handed over each time
+- [ ] FAILED, fixed after 0.1.10: stick moved right after taking the controls (before the trim was captured,
+      ~0.2 s) -> that hand position became the trim (CSV 21:15:56 and 21:17:20). Now the hand-over is
+      cancelled (trim at centre, moved axis is the pilot's, other axes back to centre in 1 s); a move after
+      the trim was captured only stops the compensation of that axis. Verified offline. To test in game:
+      take the controls while moving the stick -> "Trim hand-over cancelled"; take them with hands off ->
+      "Trim handed over" as before
+- [ ] FAILED, fixed after 0.1.10: UH-60L central console radios (turned off in one seat, stayed on in the
+      other). ARC-164 mode, ARC-201 FM1/FM2 PWR/FUNCTION/MODE/PRESET and ASN-128B selectors move 0.01 per
+      position, exactly the change threshold (`> 0.01` in Export, `<= 0.01` in the client): changes were lost.
+      Threshold now 0.004. To test: every position of those selectors, both seats, both ways
+- [ ] FAILED, fixed after 0.1.10: UH-60L cargo doors always flickering in the copilot seat, sync late or
+      never. DCS draws the pilot's aircraft state while the copilot's mod script writes its own: the value
+      never settled, so UCS never pressed. Now a flicker (3 jumps > 0.3 in 2 s) counts as a difference: crew
+      state arrived around the flicker -> press here; no new crew state for 3.5 s -> the change was made in
+      this seat, send it to the crew. Verified offline (simulated copilot seat). To test: doors opened and
+      closed from each seat; flicker stops within ~2 s; "flickers ... sent this seat's state" when the
+      copilot opens one
+- [ ] MH-6J door gunners: ROE (key M) was not synced (weapons excluded) and the copilot's gunners stayed
+      stowed (each PC runs its own gunner simulation). Now the ROE toggle alone is an external state (arg 610,
+      all four gunners). To test: profile shows the ROE group; M in one seat -> "arg 610 synced" in the other
+      and its gunners deploy; **check the shots are not doubled** (ammo count, hits) with ROE FIRE in both seats
+- [ ] UH-60L doors: a key press is no longer "undone" when the nose wheel (arg 2, same script) moved during
+      the 2.5 s check
+- [ ] Standalone server: `DCS-UCS-Server-*-win-x64.zip` runs from any folder; `*-linux-x64.tar.gz` runs on a
+      Linux VPS (CI smoke test only) and clients over the internet connect to it

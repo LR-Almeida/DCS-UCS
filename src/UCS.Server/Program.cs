@@ -1,7 +1,7 @@
 using UCS.Common;
 using UCS.Server;
 
-Console.Title = "UCS-Server - DCS Universal Control Sync";
+if (OperatingSystem.IsWindows()) Console.Title = "UCS-Server - DCS Universal Control Sync";
 using var logFile = ServerLogFile.Install();
 Console.WriteLine("==============================================================");
 Console.WriteLine($"  DCS-UCS Server {Protocol.Version}  -  Universal Control Sync");
@@ -21,8 +21,16 @@ for (var i = 0; i < args.Length; i++)
             if (int.TryParse(args[++i], out var p)) portOverride = p;
             break;
         case "--help" or "-h" or "/?":
-            Console.WriteLine("Usage: UCS-Server.exe [--port 5055] [--config server_config.json]");
-            Console.WriteLine(@"Log: Saved Games\DCS\Logs\UCS\UCS-Server.log (or %APPDATA%\DCS-UCS\logs without DCS).");
+            if (OperatingSystem.IsWindows())
+            {
+                Console.WriteLine("Usage: UCS-Server.exe [--port 5055] [--config server_config.json]");
+                Console.WriteLine(@"Log: Saved Games\DCS\Logs\UCS\UCS-Server.log (or %APPDATA%\DCS-UCS\logs without DCS).");
+            }
+            else
+            {
+                Console.WriteLine("Usage: ./UCS-Server [--port 5055] [--config server_config.json]");
+                Console.WriteLine("Log: ~/.config/DCS-UCS/logs/UCS-Server.log");
+            }
             return 0;
     }
 }

@@ -50,13 +50,13 @@
 -- =============================================================================
 
 local UCS = {
-    version       = "0.1.10-alpha",
+    version       = "0.1.11-alpha",
     host          = "127.0.0.1",
     sendPort      = 5051,
     listenPort    = 5052,
     pollInterval  = 0.05,   -- 20 Hz argument scan
     selfInterval  = 1.0,    -- aircraft name report
-    threshold     = 0.01,   -- minimum change to be sent
+    threshold     = 0.004,  -- minimum change to be sent (UH-60L radio selectors step 0.01: half a step)
     lockTime      = 0.3,    -- loop-prevention lock after a remote command
     maxPayload    = 3500,   -- bytes per datagram (LuaSocket caps receives at 8 KB)
 }
@@ -571,10 +571,56 @@ local function startHandoff(t)
     UCS.handoff = h
 end
 
+-- Axes whose stick this seat's pilot moved during the hand-over: the control left the goal (the
+-- crew member's position, which the injected input + trim keep steady) by more than 0.15.
+-- Field test 2026-12-03 (MH-6J): input made right after taking the controls, before the trim was
+-- captured, became the new trim.
+local function handoffMoved(h, cockpit)
+    local moved = {}
+    if not cockpit then return moved end
+    for axis, a in pairs(h.axes) do
+        if a.f and not a.user then
+            local v = readArg(cockpit, a.f.arg)
+            if v and math.abs(toAxis(a.f, v) - a.goal) > 0.15 then moved[axis] = true end
+        end
+    end
+    return moved
+end
+
+-- The pilot moved the stick before the trim was captured: no trim from that hand. Trim back to
+-- centre, the axes the pilot moved are left to the stick, the others go smoothly back to centre.
+local function cancelHandoff(h, t, moved, released)
+    local tr = UCS.trim
+    if released and tr.release and tr.releaseEnd then pcall(LoSetCommand, tr.releaseEnd, 1) end
+    pcall(LoSetCommand, tr.reset, 1)
+    local names, ramp = {}, false
+    for axis, a in pairs(h.axes) do
+        if moved[axis] then
+            table.insert(names, axis)
+            a.user = true
+        else
+            a.ramp, ramp = a.value, true
+        end
+    end
+    table.sort(names)
+    log("Trim hand-over cancelled, stick moved (" .. table.concat(names, ", ") .. ")")
+    send("DIAG|Trim hand-over cancelled: you moved the stick (" .. table.concat(names, ", ") ..
+        ") before the trim was set - trim left at centre")
+    if ramp then
+        h.stage, h.due, h.started, h.cancelled = 4, t, t, true
+    else
+        UCS.handoff = nil
+    end
+end
+
 local function runHandoff(t)
     local h = UCS.handoff
     if not h or t < h.due then return end
     local tr = UCS.trim
+    if h.stage < 4 then
+        local moved = handoffMoved(h, GetDevice(0))
+        if next(moved) then cancelHandoff(h, t, moved, h.stage == 2); return end
+    end
     if h.stage == 1 then
         if tr.release and tr.releaseEnd then pcall(LoSetCommand, tr.release, 1) else pcall(LoSetCommand, tr.set, 1) end
         h.stage, h.due = 2, t + 0.15
@@ -587,8 +633,10 @@ local function runHandoff(t)
         -- input + trim stays on the goal; done when the input is back to centre (max 5 s)
         local cockpit = GetDevice(0)
         local done = true
-        for _, a in pairs(h.axes) do
-            if a.ramp then
+        for axis, a in pairs(h.axes) do
+            if a.user then
+                -- the pilot flies this axis with the stick: stop writing to it
+            elseif a.ramp then
                 local want = a.ramp * math.max(0, 1 - (t - h.started) / 1.0)
                 if math.abs(want) < 0.01 then want = 0 end
                 a.value = want
@@ -596,7 +644,13 @@ local function runHandoff(t)
                 if want ~= 0 then done = false end
             elseif a.f and cockpit then
                 local v = readArg(cockpit, a.f.arg)
-                if v then
+                if v and math.abs(toAxis(a.f, v) - a.goal) > 0.15 then
+                    -- the trim is already captured (from the crew member's position); the pilot now
+                    -- moves this stick: it is theirs, compensating would fight their hand
+                    a.user = true
+                    h.moved = h.moved or {}
+                    table.insert(h.moved, axis)
+                elseif v then
                     local trimNow = toAxis(a.f, v) - a.value
                     local want = a.goal - trimNow
                     if want > 1 then want = 1 elseif want < -1 then want = -1 end
@@ -609,11 +663,18 @@ local function runHandoff(t)
                 end
             end
         end
-        if done then
+        if done and h.cancelled then
+            UCS.handoff = nil
+        elseif done then
             local names = {}
             for axis, _ in pairs(h.axes) do table.insert(names, axis) end
             table.sort(names)
             UCS.handoff = nil
+            if h.moved then
+                table.sort(h.moved)
+                send("DIAG|Trim hand-over: you moved the stick (" .. table.concat(h.moved, ", ") ..
+                    ") while it finished - the trim was already set, that axis is yours")
+            end
             log("Trim handed over (" .. table.concat(names, ", ") .. ")")
             send("DIAG|Trim handed over: your trim now holds the stick position the crew member was flying with (" ..
                 table.concat(names, ", ") .. string.format(", %.1f s)", t - h.started))
@@ -821,7 +882,7 @@ local function extReset()
     UCS.ext.loc, UCS.ext.sent, UCS.ext.remote, UCS.ext.remoteAt = {}, {}, {}, {}
     UCS.ext.learned, UCS.ext.bad, UCS.ext.tries, UCS.ext.blocked = {}, {}, {}, {}
     UCS.ext.pending, UCS.ext.primed = nil, false
-    UCS.ext.ownAt, UCS.ext.appliedAt = {}, {}
+    UCS.ext.ownAt, UCS.ext.appliedAt, UCS.ext.flick = {}, {}, {}
     UCS.ext.nextScan, UCS.ext.nextApply, UCS.ext.nextFull = 0, 0, 0
     UCS.ext.startAt = nil
 end
@@ -837,6 +898,63 @@ local function extSettled(e, arg, t, secs)
     return l and t - l.since >= secs
 end
 
+-- Two writers on one argument (field test 2026-12-03, UH-60L doors in the copilot seat): DCS draws the
+-- crew member's aircraft state received over the network while this PC's mod script writes its own state
+-- every frame, so the door flickers between both values and never "settles". A door takes ~1 s end to
+-- end: jumps > 0.3 between two scans 0.1 s apart are the two writers, 3 of them within 2 s = flickering.
+local function extFlickering(e, arg, t)
+    local f = e.flick[arg]
+    return f ~= nil and f.since ~= nil
+end
+
+-- This PC's own value of a flickering argument: of the two values seen at the last jump, the one away
+-- from the crew member's (the other one is the crew member's aircraft drawn by DCS)
+local function extFlickerLocal(f, r)
+    if not r or not f.a or not f.b then return nil end
+    local far = math.abs(f.a - r) > math.abs(f.b - r) and f.a or f.b
+    if math.abs(far - r) > 0.3 and far >= -0.05 and r >= -0.05 then return far end
+    return nil
+end
+
+-- Only commands known to change this argument: the ones the script itself ties to it, or the single
+-- command of a script. Ambiguous cases are left alone (never guess in a crewed aircraft).
+local function extCands(e, arg)
+    local g = e.byArg[arg]
+    if not g then return nil end
+    local cands = g.prefer[arg]
+    if not cands and not g.hasPrefer and #g.cmds == 1 then cands = g.cmds end
+    return cands
+end
+
+-- Press the mod's command that should bring this argument to the crew member's value
+local function extApply(e, arg, t)
+    local g = e.byArg[arg]
+    local cands = extCands(e, arg)
+    if not cands then e.blocked[arg] = true; return end
+    local cmd = e.learned[arg]
+    if not cmd then
+        for _, c in ipairs(cands) do
+            if not (e.bad[arg] and e.bad[arg][c]) then cmd = c; break end
+        end
+    end
+    e.tries[arg] = (e.tries[arg] or 0) + 1
+    if not cmd or e.tries[arg] > 8 then
+        e.blocked[arg] = true
+        send("DIAG|External state: arg " .. arg .. " could not be synced (no key command of the mod changes it)")
+        return
+    end
+    local before = {}
+    for _, a in ipairs(g.args) do if e.loc[a] then before[a] = e.loc[a].v end end
+    local switches = {}
+    local cockpit = GetDevice(0)
+    if cockpit and UCS.profile then
+        for a, _ in pairs(UCS.profile.args) do switches[a] = readArg(cockpit, a) end
+    end
+    pcall(LoSetCommand, cmd, 1)
+    for _, a in ipairs(g.args) do e.appliedAt[a] = t end
+    e.pending = { arg = arg, cmd = cmd, at = t, before = before, switches = switches }
+end
+
 local function extFrame(t)
     local e = UCS.ext
     if #e.groups == 0 or type(LoGetAircraftDrawArgumentValue) ~= "function" then return end
@@ -850,7 +968,23 @@ local function extFrame(t)
         if v then
             local l = e.loc[arg]
             if not l then e.loc[arg] = { v = v, since = t }
-            elseif math.abs(v - l.v) > 0.02 then l.v, l.since = v, t end
+            else
+                local f = e.flick[arg]
+                if math.abs(v - l.v) > 0.3 then
+                    if not f then f = { jumps = {} }; e.flick[arg] = f end
+                    table.insert(f.jumps, t)
+                    f.a, f.b = l.v, v
+                end
+                if f then
+                    while #f.jumps > 0 and t - f.jumps[1] > 2 do table.remove(f.jumps, 1) end
+                    if #f.jumps >= 3 and not f.since then
+                        f.since = f.jumps[1]
+                    elseif #f.jumps == 0 then
+                        f.since, f.announced = nil, nil
+                    end
+                end
+                if math.abs(v - l.v) > 0.02 then l.v, l.since = v, t end
+            end
         end
     end
 
@@ -858,7 +992,7 @@ local function extFrame(t)
     --    member already there wins: newcomers get its state through the snapshot)
     local out, full = {}, {}
     for arg, l in pairs(e.loc) do
-        if t - l.since >= 0.5 then
+        if t - l.since >= 0.5 and not extFlickering(e, arg, t) then
             table.insert(full, arg .. "=" .. string.format("%.3f", l.v))
             local s = e.sent[arg]
             if s == nil then
@@ -882,8 +1016,10 @@ local function extFrame(t)
     local p = e.pending
     if p then
         if t - p.at < 2.5 then return end
+        -- the door still moving towards the crew member's value flickers until it gets there
+        if extFlickering(e, p.arg, t) and t - p.at < 6 then return end
         local l, r = e.loc[p.arg], e.remote[p.arg]
-        if l and r and math.abs(l.v - r) <= 0.15 then
+        if l and r and not extFlickering(e, p.arg, t) and math.abs(l.v - r) <= 0.15 then
             e.learned[p.arg] = p.cmd
             send("DIAG|External state: arg " .. p.arg .. " synced with key command " .. p.cmd)
         else
@@ -901,10 +1037,15 @@ local function extFrame(t)
                     end
                 end
             end
-            -- side effect on another argument of the same script: press again to undo (toggle)
+            -- side effect on another argument of the same script: press again to undo (toggle). A change
+            -- that brought the argument to the crew member's value is not a side effect (one key moving
+            -- several args of the same state, e.g. the four MH-6J gunners), and neither is an argument the
+            -- crew member's aircraft has the same way (UH-60L nose wheel, arg 2, in the doors script).
             for arg, before in pairs(p.before) do
                 local now = e.loc[arg]
-                if arg ~= p.arg and now and math.abs(now.v - before) > 0.3 then
+                local rv = e.remote[arg]
+                local towardCrew = rv and now and math.abs(now.v - rv) < math.abs(before - rv)
+                if arg ~= p.arg and now and math.abs(now.v - before) > 0.3 and not towardCrew then
                     pcall(LoSetCommand, p.cmd, 1)
                     send("DIAG|External state: key command " .. p.cmd .. " changed arg " .. arg .. " instead of " .. p.arg .. " - undone")
                     break
@@ -918,39 +1059,34 @@ local function extFrame(t)
 
     -- 4) apply one difference at a time (settled on both sides, plain on/off-like values)
     if t < e.nextApply or not e.primed then return end
+
+    -- 4a) flickering: this PC's script and the crew member's aircraft disagree
+    for arg, f in pairs(e.flick) do
+        if f.since and not e.blocked[arg] and extCands(e, arg) then
+            local far = extFlickerLocal(f, e.remote[arg])
+            local rAt = e.remoteAt[arg] or -100
+            if far and rAt >= f.since - 3 and rAt > (e.ownAt[arg] or -1) then
+                -- the crew member changed it (their state arrived around when the flicker started)
+                if t - rAt >= 0.5 then extApply(e, arg, t); return end
+            elseif far and t - f.since > 3.5 and not f.announced then
+                -- no new state from the crew member: the change was made in this seat, send it to them
+                f.announced = true
+                e.sent[arg], e.ownAt[arg] = far, t
+                send("EXT|" .. arg .. "=" .. string.format("%.3f", far))
+                send("DIAG|External state: arg " .. arg .. " flickers (this seat " .. string.format("%.2f", far) ..
+                    ", crew " .. string.format("%.2f", e.remote[arg]) .. ") - sent this seat's state to the crew")
+            end
+        end
+    end
+
+    -- 4b) settled differences
     for arg, r in pairs(e.remote) do
         local l = e.loc[arg]
-        if l and not e.blocked[arg] and t - (e.remoteAt[arg] or t) >= 1.0 and extSettled(e, arg, t, 1.5)
+        if l and not e.blocked[arg] and not extFlickering(e, arg, t) and t - (e.remoteAt[arg] or t) >= 0.5
+            and extSettled(e, arg, t, 1.5)
             and l.v >= -0.05 and r >= -0.05 and math.abs(l.v - r) > 0.3
             and (e.remoteAt[arg] or 0) > (e.ownAt[arg] or -1) then
-            local g = e.byArg[arg]
-            -- Only commands known to change this argument: the ones the script itself ties to it, or the
-            -- single command of a script. Ambiguous cases are left alone (never guess in a crewed aircraft).
-            local cands = g.prefer[arg]
-            if not cands and not g.hasPrefer and #g.cmds == 1 then cands = g.cmds end
-            local cmd = e.learned[arg]
-            if not cmd and cands then
-                for _, c in ipairs(cands) do
-                    if not (e.bad[arg] and e.bad[arg][c]) then cmd = c; break end
-                end
-            end
-            if not cands then e.blocked[arg] = true; return end
-            e.tries[arg] = (e.tries[arg] or 0) + 1
-            if not cmd or e.tries[arg] > 8 then
-                e.blocked[arg] = true
-                send("DIAG|External state: arg " .. arg .. " could not be synced (no key command of the mod changes it)")
-            else
-                local before = {}
-                for _, a in ipairs(g.args) do if e.loc[a] then before[a] = e.loc[a].v end end
-                local switches = {}
-                local cockpit = GetDevice(0)
-                if cockpit and UCS.profile then
-                    for a, _ in pairs(UCS.profile.args) do switches[a] = readArg(cockpit, a) end
-                end
-                pcall(LoSetCommand, cmd, 1)
-                for _, a in ipairs(g.args) do e.appliedAt[a] = t end
-                e.pending = { arg = arg, cmd = cmd, at = t, before = before, switches = switches }
-            end
+            extApply(e, arg, t)
             return
         end
     end

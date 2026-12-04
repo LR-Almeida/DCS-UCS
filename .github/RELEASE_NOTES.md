@@ -9,11 +9,32 @@
 |---|---|
 | `DCS-UCS-Setup-*.exe` | Installer (client, server, profile generator, DCS scripts) |
 | `DCS-UCS-portable-*.zip` | Same files without installer (manual setup) |
+| `DCS-UCS-Server-*-win-x64.zip` | Standalone UCS server for Windows (server + DCS server hook files, no installer) |
+| `DCS-UCS-Server-*-linux-x64.tar.gz` | Standalone UCS server for Linux x64 (VPS / home server; see `SERVER-README.txt`) |
 | `UCS-Client.exe` / `UCS-Server.exe` / `UCS-ProfileGen.exe` | Standalone executables |
 | `SHA256SUMS.txt` | SHA-256 checksums (used by the in-app updater) |
 
 Windows 10/11 x64. No .NET install needed (self-contained). The executables are not code-signed yet, so
 Windows SmartScreen may warn on first run.
+
+## What's new in 0.1.11-alpha
+
+- **Fix: UH-60L central console radios not synced.** The ARC-164 (UHF) and ARC-201 (FM1/FM2) mode, power,
+  function and preset selectors and the ASN-128B selectors move 0.01 per position, exactly the old change
+  threshold, so turning a radio off in one seat often left it on in the other. The threshold is now 0.004.
+- **Fix: UH-60L doors flickering in the copilot seat** and synced late or never. DCS shows the pilot's door
+  state while the copilot's mod script writes its own, so the value never settled and UCS never acted. A
+  flickering door now counts as a difference: UCS presses the door key in the seat that is behind, or sends
+  this seat's door to the crew when the change was made here.
+- **Fix: wrong trim after taking the controls while moving the stick.** If the stick moves before the trim is
+  set (~0.2 s), the trim hand-over is now cancelled (trim at centre, the stick is yours) instead of trimming
+  where your hand was. Hands off the stick for a moment when taking the controls keeps the seamless hand-over.
+- **MH-6J / AH-6J door gunners: ROE (key M) is synced**, so the gunners deploy in both seats. Each PC still
+  runs its own gunner simulation (aim and shots); please report if shots look doubled.
+- **Standalone server downloads:** `DCS-UCS-Server-*-win-x64.zip` and `DCS-UCS-Server-*-linux-x64.tar.gz`
+  (VPS / home server, systemd example in `SERVER-README.txt`).
+- **Everyone in the crew should update to 0.1.11** (the fixes act on both the sending and the receiving seat).
+  Profiles are regenerated once. Restart DCS after updating.
 
 ## What's new in 0.1.10-alpha
 
