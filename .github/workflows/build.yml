@@ -29,7 +29,7 @@ jobs:
 
       - name: Publish and package
         run: |
-          if [ "${{ github.ref_type }}" = "tag" ]; then v="${GITHUB_REF_NAME#v}"; else v="0.1.11-alpha"; fi
+          if [ "${{ github.ref_type }}" = "tag" ]; then v="${GITHUB_REF_NAME#v}"; else v="0.1.12-alpha"; fi
           dotnet publish src/UCS.Server/UCS.Server.csproj -c Release -r linux-x64 --self-contained true \
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:Version=$v -o DCS-UCS-Server
@@ -80,7 +80,7 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart('v') } else { $v = "0.1.11-alpha" }
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart('v') } else { $v = "0.1.12-alpha" }
           "value=$v" >> $env:GITHUB_OUTPUT
 
       - name: Publish executables

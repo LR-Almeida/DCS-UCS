@@ -50,7 +50,7 @@
 -- =============================================================================
 
 local UCS = {
-    version       = "0.1.11-alpha",
+    version       = "0.1.12-alpha",
     host          = "127.0.0.1",
     sendPort      = 5051,
     listenPort    = 5052,
@@ -72,6 +72,12 @@ UCS.ignoreUntil  = {}
 UCS.nextPoll     = 0
 UCS.nextSelf     = 0
 UCS.forceAll     = false
+UCS.readyAt      = nil       -- wall time the cockpit was first seen running (nil = loading)
+UCS.readyMT      = nil       -- model time when the cockpit was first seen
+UCS.warmup       = 3.0       -- s after the cockpit appears: baseline only, nothing sent, crew state queued
+UCS.warm         = false     -- warm-up finished
+UCS.pendingSet   = {}        -- arg -> value received from the crew before this cockpit was ready
+UCS.snapAt       = nil       -- send a fresh snapshot to the client at this wall time
 
 -- Flight-control channel
 UCS.flight       = {}        -- list of { arg=, axis=, min=, max= }
@@ -192,6 +198,7 @@ local function goStandby(reason)
     UCS.active = false
     UCS.lastValues = {}
     UCS.ignoreUntil = {}
+    UCS.readyAt, UCS.readyMT, UCS.warm, UCS.pendingSet, UCS.snapAt = nil, nil, false, {}, nil
     resetFlightState()
 end
 
@@ -206,6 +213,7 @@ local function activateIfPossible()
     if UCS.selfName == "" or string.lower(UCS.selfName) == string.lower(p.aircraft) then
         if not UCS.active then
             log("Active: " .. p.aircraft .. " (" .. tostring(p.count) .. " args)")
+            UCS.readyAt, UCS.readyMT, UCS.warm, UCS.pendingSet, UCS.snapAt = nil, nil, false, {}, nil
         end
         UCS.active = true
         UCS.lastValues = {}
@@ -222,11 +230,39 @@ end
 -- -----------------------------------------------------------------------------
 -- Incoming commands
 -- -----------------------------------------------------------------------------
+-- The cockpit exists and the simulation runs. While a crew member joins, UCS is active ~30 s before
+-- DCS has loaded the aircraft (field test 2026-12-04): the crew's state arriving then cannot be applied
+-- and the defaults that appear afterwards must not be taken for changes made in this seat.
+local function cockpitReady(cockpit)
+    if UCS.readyAt then return true end
+    if not cockpit then return false end
+    local ok, mt = pcall(LoGetModelTime)
+    mt = ok and tonumber(mt) or nil
+    if UCS.readyMT == nil then UCS.readyMT = mt or -1; return false end
+    if mt and mt <= UCS.readyMT then return false end   -- not running yet (loading / paused)
+    UCS.readyAt = wall()
+    log("Cockpit ready")
+    return true
+end
+
+local function inWarmup()
+    return not UCS.readyAt or wall() - UCS.readyAt < UCS.warmup
+end
+
 local function applyRemote(payload)
     if not UCS.active or not UCS.profile then return end
     local cockpit = GetDevice(0)
     local t = now()
     local entries = split(payload, ";")
+    if not UCS.warm then
+        -- not ready: keep the crew's values, applied when the warm-up ends
+        for i = 1, #entries do
+            local kv = split(entries[i], "=")
+            local arg, val = tonumber(kv[1]), tonumber(kv[2])
+            if arg and val and UCS.profile.args[arg] then UCS.pendingSet[arg] = val end
+        end
+        return
+    end
     for i = 1, #entries do
         local kv = split(entries[i], "=")
         local arg = tonumber(kv[1])
@@ -399,6 +435,7 @@ local function handleMessage(msg)
             UCS.ext.groups, UCS.ext.byArg, UCS.ext.text = groups, byArg, text
             if UCS.extReset then UCS.extReset() end
             log("External states: " .. #groups .. " group(s)")
+            if UCS.diag then diagClose(); diagOpen() end   -- columns for the new external states
         end
     elseif kind == "EXTSET" then
         local t = wall()
@@ -406,7 +443,14 @@ local function handleMessage(msg)
             local kv = split(e, "=")
             local arg, val = tonumber(kv[1]), tonumber(kv[2])
             if arg and val and UCS.ext.byArg[arg] then
-                if UCS.ext.remote[arg] == nil or math.abs(UCS.ext.remote[arg] - val) > 0.02 then UCS.ext.remoteAt[arg] = t end
+                -- the crew confirming a state this seat sent is not a change of theirs (field test
+                -- 2026-12-04: the confirmation of an opened door made the copilot's next close undo itself)
+                local mine = UCS.ext.announced[arg]   -- { v =, at = } of the last state this seat sent
+                local echo = mine and t - mine.at < 6 and math.abs(mine.v - val) <= 0.05
+                if echo then UCS.ext.announced[arg] = nil end
+                if not echo and (UCS.ext.remote[arg] == nil or math.abs(UCS.ext.remote[arg] - val) > 0.02) then
+                    UCS.ext.remoteAt[arg] = t
+                end
                 UCS.ext.remote[arg] = val
                 UCS.ext.tries[arg] = 0       -- a new state from the crew: allow new tries
             end
@@ -438,8 +482,26 @@ end
 local function scanArguments()
     if not UCS.active or not UCS.profile then return end
     local cockpit = GetDevice(0)
-    if not cockpit then return end
+    if not cockpitReady(cockpit) then return end
     local t = now()
+    local warming = inWarmup()
+    if not warming and not UCS.warm then
+        -- warm-up over: apply what the crew sent meanwhile, then refresh the client's copy
+        UCS.warm = true
+        local queued, n = {}, 0
+        for arg, val in pairs(UCS.pendingSet) do
+            table.insert(queued, arg .. "=" .. string.format("%.3f", val))
+            n = n + 1
+        end
+        UCS.pendingSet = {}
+        log("Warm-up done, applying " .. n .. " crew value(s) received while loading")
+        if n > 0 then applyRemote(table.concat(queued, ";")) end
+        UCS.snapAt = wall() + UCS.lockTime + 0.5
+    end
+    if UCS.snapAt and wall() >= UCS.snapAt then
+        UCS.snapAt = nil
+        UCS.forceAll = true
+    end
     local changes = {}
     local snapshot = {}
     local force = UCS.forceAll
@@ -453,7 +515,10 @@ local function scanArguments()
                 table.insert(snapshot, entry)
             end
             local locked = UCS.ignoreUntil[arg] and t < UCS.ignoreUntil[arg]
-            if locked then
+            if warming then
+                -- defaults still being set by the mod: baseline only, nothing is sent
+                UCS.lastValues[arg] = val
+            elseif locked then
                 -- Track silently while a remote command is settling
                 UCS.lastValues[arg] = val
             else
@@ -882,7 +947,9 @@ local function extReset()
     UCS.ext.loc, UCS.ext.sent, UCS.ext.remote, UCS.ext.remoteAt = {}, {}, {}, {}
     UCS.ext.learned, UCS.ext.bad, UCS.ext.tries, UCS.ext.blocked = {}, {}, {}, {}
     UCS.ext.pending, UCS.ext.primed = nil, false
-    UCS.ext.ownAt, UCS.ext.appliedAt, UCS.ext.flick = {}, {}, {}
+    UCS.ext.ownAt, UCS.ext.appliedAt, UCS.ext.appliedTo, UCS.ext.flick = {}, {}, {}, {}
+    UCS.ext.announced, UCS.ext.base, UCS.ext.early, UCS.ext.dv, UCS.ext.prev = {}, {}, {}, {}, {}
+    UCS.ext.lastJump, UCS.ext.win = {}, {}
     UCS.ext.nextScan, UCS.ext.nextApply, UCS.ext.nextFull = 0, 0, 0
     UCS.ext.startAt = nil
 end
@@ -913,6 +980,21 @@ local function extFlickerLocal(f, r)
     if not r or not f.a or not f.b then return nil end
     local far = math.abs(f.a - r) > math.abs(f.b - r) and f.a or f.b
     if math.abs(far - r) > 0.3 and far >= -0.05 and r >= -0.05 then return far end
+    return nil
+end
+
+-- This seat owns the aircraft in multicrew: DCS shows its state to the other seats (which flicker), it
+-- never flickers itself. LoGetPlayerSeat is 0-based; the hook's seat (fallback) is 1-based.
+local function extOwner()
+    if UCS.seat ~= nil then return UCS.seat == 0 end
+    return UCS.hookSeat == nil or UCS.hookSeat <= 1
+end
+
+-- The other end of an on/off state (doors: 0 <-> 1); nil when the state is not at one end
+local function extTarget(base)
+    if not base then return nil end
+    if math.abs(base) < 0.05 then return 1 end
+    if math.abs(base - 1) < 0.05 then return 0 end
     return nil
 end
 
@@ -951,36 +1033,67 @@ local function extApply(e, arg, t)
         for a, _ in pairs(UCS.profile.args) do switches[a] = readArg(cockpit, a) end
     end
     pcall(LoSetCommand, cmd, 1)
-    for _, a in ipairs(g.args) do e.appliedAt[a] = t end
+    for _, a in ipairs(g.args) do e.appliedAt[a], e.appliedTo[a] = t, nil end
+    e.appliedTo[arg] = e.remote[arg]
     e.pending = { arg = arg, cmd = cmd, at = t, before = before, switches = switches }
+end
+
+-- A change seen here was made by the player in this seat (not by one of our presses): anything older
+-- than 3 s after a press, or a change of the pressed argument away from the value we pressed for
+-- (field test 2026-12-04: a door closed by the pilot right after UCS had opened it was undone).
+local function extIsOwn(e, arg, t, target)
+    if t - (e.appliedAt[arg] or -100) > 3 then return true end
+    local to = e.appliedTo[arg]
+    return to ~= nil and target ~= nil and math.abs(target - to) > 0.3
 end
 
 local function extFrame(t)
     local e = UCS.ext
     if #e.groups == 0 or type(LoGetAircraftDrawArgumentValue) ~= "function" then return end
+    if not UCS.warm then return end   -- aircraft still loading: its defaults are not changes of this seat
+    -- every frame: lowest and highest value of each argument since the last scan. Two writers that
+    -- disagree show up as a spread even when the 0.1 s scan would always land on the same one of them
+    for arg, _ in pairs(e.byArg) do
+        local v = extRead(arg)
+        if v then
+            local w = e.win[arg]
+            if not w then e.win[arg] = { lo = v, hi = v }
+            else
+                if v < w.lo then w.lo = v end
+                if v > w.hi then w.hi = v end
+            end
+        end
+    end
     if t < e.nextScan then return end
     e.nextScan = t + 0.1
     e.startAt = e.startAt or t
+    local win = e.win
+    e.win = {}
 
     -- 1) local values and how long each has been steady
     for arg, _ in pairs(e.byArg) do
         local v = extRead(arg)
         if v then
             local l = e.loc[arg]
+            e.dv[arg] = v - (e.prev[arg] or v)   -- motion since the last scan (0.1 s)
+            e.prev[arg] = v
             if not l then e.loc[arg] = { v = v, since = t }
             else
                 local f = e.flick[arg]
-                if math.abs(v - l.v) > 0.3 then
+                local w = win[arg]
+                local spread = w and w.hi - w.lo > 0.3
+                if spread or math.abs(v - l.v) > 0.3 then
                     if not f then f = { jumps = {} }; e.flick[arg] = f end
                     table.insert(f.jumps, t)
-                    f.a, f.b = l.v, v
+                    e.lastJump[arg] = t
+                    if spread then f.a, f.b = w.lo, w.hi else f.a, f.b = l.v, v end
                 end
                 if f then
-                    while #f.jumps > 0 and t - f.jumps[1] > 2 do table.remove(f.jumps, 1) end
-                    if #f.jumps >= 3 and not f.since then
+                    while #f.jumps > 0 and t - f.jumps[1] > 1 do table.remove(f.jumps, 1) end
+                    if #f.jumps >= 2 and not f.since then
                         f.since = f.jumps[1]
                     elseif #f.jumps == 0 then
-                        f.since, f.announced = nil, nil
+                        e.flick[arg] = nil   -- both writers agree again: this episode is over
                     end
                 end
                 if math.abs(v - l.v) > 0.02 then l.v, l.since = v, t end
@@ -991,17 +1104,37 @@ local function extFrame(t)
     -- 2) send settled changes; the first values after entering the aircraft are only primed (the crew
     --    member already there wins: newcomers get its state through the snapshot)
     local out, full = {}, {}
+    local owner = extOwner()
     for arg, l in pairs(e.loc) do
-        if t - l.since >= 0.5 and not extFlickering(e, arg, t) then
+        local flickering = extFlickering(e, arg, t)
+        -- not settled while it jumped recently: the reads may have shown only the crew member's value for a while
+        if t - l.since >= 0.5 and not flickering and t - (e.lastJump[arg] or -100) > 2.5 then
             table.insert(full, arg .. "=" .. string.format("%.3f", l.v))
+            e.base[arg], e.early[arg] = l.v, nil
+            if t - (e.appliedAt[arg] or -100) > 3 then e.appliedTo[arg] = nil end   -- that press is over
             local s = e.sent[arg]
             if s == nil then
                 e.sent[arg] = l.v
             elseif math.abs(l.v - s) > 0.05 then
                 e.sent[arg] = l.v
-                if e.primed then table.insert(out, arg .. "=" .. string.format("%.3f", l.v)) end
+                if e.primed then
+                    table.insert(out, arg .. "=" .. string.format("%.3f", l.v))
+                    e.announced[arg] = { v = l.v, at = t }
+                end
                 -- a change made in this seat (not by one of our presses): an older crew state must not undo it
-                if not e.pending and t - (e.appliedAt[arg] or -100) > 3 then e.ownAt[arg] = t end
+                if extIsOwn(e, arg, t, l.v) then e.ownAt[arg] = t end
+            end
+        elseif owner and e.primed and not flickering and extCands(e, arg) and (e.early[arg] or extTarget(e.base[arg])) then
+            -- the seat that owns the aircraft (its state is what the others see) announces an on/off
+            -- state as soon as it starts moving, and again if it reverses, so the other seats know at
+            -- once who changed it and where it is going
+            local dv = e.dv[arg] or 0
+            local target = math.abs(dv) > 0.015 and (dv > 0 and 1 or 0) or nil
+            if target and target ~= e.early[arg] and math.abs(l.v - (e.base[arg] or l.v)) > 0.05 then
+                e.early[arg] = target
+                e.sent[arg], e.announced[arg] = target, { v = target, at = t }
+                table.insert(out, arg .. "=" .. string.format("%.3f", target))
+                if extIsOwn(e, arg, t, target) then e.ownAt[arg] = t end
             end
         end
     end
@@ -1019,6 +1152,12 @@ local function extFrame(t)
         -- the door still moving towards the crew member's value flickers until it gets there
         if extFlickering(e, p.arg, t) and t - p.at < 6 then return end
         local l, r = e.loc[p.arg], e.remote[p.arg]
+        if (e.remoteAt[p.arg] or -100) > p.at or (e.ownAt[p.arg] or -100) > p.at then
+            -- the crew member (or the player here) changed it again meanwhile: says nothing about the key
+            e.pending = nil
+            e.nextApply = t + 0.5
+            return
+        end
         if l and r and not extFlickering(e, p.arg, t) and math.abs(l.v - r) <= 0.15 then
             e.learned[p.arg] = p.cmd
             send("DIAG|External state: arg " .. p.arg .. " synced with key command " .. p.cmd)
@@ -1063,18 +1202,50 @@ local function extFrame(t)
     -- 4a) flickering: this PC's script and the crew member's aircraft disagree
     for arg, f in pairs(e.flick) do
         if f.since and not e.blocked[arg] and extCands(e, arg) then
-            local far = extFlickerLocal(f, e.remote[arg])
+            local r, base = e.remote[arg], e.base[arg]
             local rAt = e.remoteAt[arg] or -100
-            if far and rAt >= f.since - 3 and rAt > (e.ownAt[arg] or -1) then
-                -- the crew member changed it (their state arrived around when the flicker started)
-                if t - rAt >= 0.5 then extApply(e, arg, t); return end
-            elseif far and t - f.since > 3.5 and not f.announced then
+            -- the crew member changed it: a new state of theirs (the owner seat announces it as soon as
+            -- the door starts moving) arrived around when the flicker started, away from the value we had
+            local crew = r and rAt >= f.since - 2 and rAt > (e.ownAt[arg] or -1)
+                and (base == nil or math.abs(r - base) > 0.3)
+            local mine
+            if crew then
+                if t - rAt >= 0.3 then
+                    e.base[arg] = r          -- the state both seats should now have
+                    extApply(e, arg, t)
+                    return
+                end
+            elseif t - f.since > 1.0 and not f.announced then
                 -- no new state from the crew member: the change was made in this seat, send it to them
-                f.announced = true
-                e.sent[arg], e.ownAt[arg] = far, t
-                send("EXT|" .. arg .. "=" .. string.format("%.3f", far))
-                send("DIAG|External state: arg " .. arg .. " flickers (this seat " .. string.format("%.2f", far) ..
-                    ", crew " .. string.format("%.2f", e.remote[arg]) .. ") - sent this seat's state to the crew")
+                mine = extTarget(base) or extFlickerLocal(f, r)
+                if mine and r and math.abs(mine - r) < 0.3 then mine = nil end   -- nothing to tell them
+                local to = e.appliedTo[arg]
+                if mine and r and to and math.abs(mine - to) < 0.3 then
+                    -- this seat's value is where our own press put it (the crew member changed it again
+                    -- meanwhile): not a change made here, follow them
+                    e.base[arg] = r
+                    extApply(e, arg, t)
+                    return
+                end
+                if not mine then f.announced, f.announcedAt = -1, t end          -- decided: wait
+            elseif r and t - f.since > 4 and extFlickerLocal(f, r)
+                and t - math.max(rAt, e.ownAt[arg] or -100, f.announcedAt or -100, e.appliedAt[arg] or -100) > 4 then
+                -- still disagreeing with nothing going on (both changed it at once, or this seat changed
+                -- it again before the crew member's door had moved): the owner seat's state wins, so
+                -- both always end up the same
+                e.base[arg] = r
+                send("DIAG|External state: arg " .. arg .. " still differs from the crew (" ..
+                    string.format("%.2f", r) .. ") - following them")
+                extApply(e, arg, t)
+                return
+            end
+            if mine then
+                f.announced, f.announcedAt = mine, t
+                e.base[arg] = mine
+                e.sent[arg], e.ownAt[arg], e.announced[arg] = mine, t, { v = mine, at = t }
+                send("EXT|" .. arg .. "=" .. string.format("%.3f", mine))
+                send("DIAG|External state: arg " .. arg .. " changed in this seat (" .. string.format("%.2f", mine) ..
+                    ", crew " .. (r and string.format("%.2f", r) or "?") .. ") - sent to the crew")
             end
         end
     end
@@ -1082,8 +1253,9 @@ local function extFrame(t)
     -- 4b) settled differences
     for arg, r in pairs(e.remote) do
         local l = e.loc[arg]
-        if l and not e.blocked[arg] and not extFlickering(e, arg, t) and t - (e.remoteAt[arg] or t) >= 0.5
-            and extSettled(e, arg, t, 1.5)
+        if l and not e.blocked[arg] and not extFlickering(e, arg, t) and t - (e.remoteAt[arg] or t) >= 0.3
+            and t - (e.lastJump[arg] or -100) > 2.5
+            and extSettled(e, arg, t, 1.0)
             and l.v >= -0.05 and r >= -0.05 and math.abs(l.v - r) > 0.3
             and (e.remoteAt[arg] or 0) > (e.ownAt[arg] or -1) then
             extApply(e, arg, t)
@@ -1112,8 +1284,18 @@ diagOpen = function()
             table.insert(cols, "a" .. f.arg .. "_" .. f.axis .. "_remote")
         end
         for _, axis in ipairs({ "pitch", "roll", "yaw", "collective" }) do table.insert(cols, "inj_" .. axis) end
+        -- external states with a key of their own (doors, gunner ROE): value read here every frame (it
+        -- alternates in a seat where two writers disagree) and the crew member's last reported state
+        local extArgs = {}
+        for arg, g in pairs(UCS.ext.byArg or {}) do if g.prefer[arg] then table.insert(extArgs, arg) end end
+        table.sort(extArgs)
+        for _, arg in ipairs(extArgs) do
+            table.insert(cols, "x" .. arg .. "_read")
+            table.insert(cols, "x" .. arg .. "_crew")
+        end
         file:write(table.concat(cols, ",") .. "\n")
-        UCS.diag = { file = file, name = name, bytes = 0, last = nil, prev = {}, prev2 = {}, flips = {}, lo = {}, hi = {}, nextReport = wall() + 5 }
+        UCS.diag = { file = file, name = name, bytes = 0, last = nil, prev = {}, prev2 = {}, flips = {}, lo = {}, hi = {}, nextReport = wall() + 5,
+                     extArgs = extArgs }
         log("Diagnostic CSV: " .. name)
         send("DIAG|Recording " .. name)
     end)
@@ -1178,6 +1360,12 @@ local function diagFrame(cockpit, t)
     for _, axis in ipairs({ "pitch", "roll", "yaw", "collective" }) do
         local iv = UCS.injected[axis]
         table.insert(row, iv and string.format("%.4f", iv) or "")
+    end
+    for _, arg in ipairs(d.extArgs or {}) do
+        local ok, v = pcall(LoGetAircraftDrawArgumentValue, arg)
+        table.insert(row, ok and type(v) == "number" and string.format("%.3f", v) or "")
+        local rv = UCS.ext.remote and UCS.ext.remote[arg]
+        table.insert(row, rv and string.format("%.3f", rv) or "")
     end
     -- Switch args too (flicker counting only, not written to the CSV)
     if UCS.profile then

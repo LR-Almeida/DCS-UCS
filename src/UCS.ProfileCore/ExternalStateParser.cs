@@ -30,7 +30,7 @@ public static partial class ExternalStateParser
     private static partial Regex StateCommandRegex();
 
     // Not an on/off state (brightness steps, cycling, movement) or not harmless to replay on the other seat
-    [GeneratedRegex(@"throttle|cutoff|engine|start|fire|weapon|gun|rocket|missile|bomb|jettison|eject|fuel|batt|gener|gov|trim|rotor|brake|cargo(?!\w*door)|release|drop|arm|master|sling|hoist|winch|flare|chaff|smoke|grenade|roe|burst|increase|decrease|slew|axis|mode|lock|zoom|move|gear|flap|spoiler|speedbrake|hook|wing|probe|refuel|pilot|show|stick|cycle|intensity|dim|bright|(inc|dec)(_|$|[A-Z])|_(inc|dec)|(up|down|left|right)$|_(up|down|left|right)",
+    [GeneratedRegex(@"throttle|cutoff|engine|start|fire|weapon|gun(?!\w*door)|rocket|missile|bomb|jettison|eject|fuel|batt|gener|gov|trim|rotor|brake|cargo(?!\w*door)|release|drop|arm|master|sling|hoist|winch|flare|chaff|smoke|grenade|roe|burst|increase|decrease|slew|axis|mode|lock|zoom|move|gear|flap|spoiler|speedbrake|hook|wing|probe|refuel|pilot(?!\w*door)|show|stick|cycle|intensity|dim|bright|(inc|dec)(_|$|[A-Z])|_(inc|dec)|(up|down|left|right)$|_(up|down|left|right)",
         RegexOptions.IgnoreCase)]
     private static partial Regex DangerousCommandRegex();
 
@@ -111,7 +111,7 @@ public static partial class ExternalStateParser
             var commands = names.Select(Id).Where(id => id > 0).Distinct().Take(8).ToList();
             if (commands.Count == 0) continue;
 
-            var prefer = new Dictionary<int, List<int>>();
+            var argVars = new Dictionary<int, HashSet<string>>();
             foreach (var arg in args)
             {
                 var vars = new HashSet<string>(StringComparer.Ordinal);
@@ -120,7 +120,19 @@ public static partial class ExternalStateParser
                 for (var hop = 0; hop < 2; hop++)
                     foreach (var v in vars.ToList())
                         if (deps.TryGetValue(v, out var d)) vars.UnionWith(d);
-                var hits = names.Where(n => assigns.TryGetValue(n, out var set) && set.Overlaps(vars)).Select(Id).Where(id => id > 0).Distinct().ToList();
+                argVars[arg] = vars;
+            }
+            // how many of the script's args each command moves: a key of its own beats a key that
+            // moves several (UH-60L: toggleCopilotDoor vs toggleDoors, which also matched every door)
+            var reach = names.ToDictionary(n => n,
+                n => assigns.TryGetValue(n, out var set) ? argVars.Values.Count(v => set.Overlaps(v)) : 0, StringComparer.Ordinal);
+            var prefer = new Dictionary<int, List<int>>();
+            foreach (var arg in args)
+            {
+                var matching = names.Where(n => assigns.TryGetValue(n, out var set) && set.Overlaps(argVars[arg])).ToList();
+                if (matching.Count == 0) continue;
+                var best = matching.Min(n => reach[n]);
+                var hits = matching.Where(n => reach[n] == best).Select(Id).Where(id => id > 0).Distinct().ToList();
                 if (hits.Count > 0) prefer[arg] = hits;
             }
             groups.Add(new ExternalGroup { Args = args, Commands = commands, Prefer = prefer.Count > 0 ? prefer : null });

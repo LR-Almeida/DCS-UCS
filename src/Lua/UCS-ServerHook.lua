@@ -12,7 +12,7 @@
 -- =============================================================================
 
 local UCSServer = {
-    version     = "0.1.11-alpha",
+    version     = "0.1.12-alpha",
     defaultPort = 5055,
     prefix      = "UCS_AUTOCONNECT:",
     sendDelay   = 5.0,   -- seconds after connect (player must finish loading)
