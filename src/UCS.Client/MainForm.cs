@@ -60,6 +60,11 @@ public sealed class MainForm : Form
     };
     private readonly CheckBox _flDiag = new() { Text = @"Diagnostic recording (Saved Games\DCS\Logs\UCS\UCS-diag-*.csv)", AutoSize = true };
     private readonly Label _flStatus = Value();
+    private readonly CheckBox _modHook = new()
+    {
+        Text = "Mod hook: stop doors / gunners flickering in multicrew (adds one line to the mod's cockpit scripts; off removes it)",
+        AutoSize = true,
+    };
 
     // Log
     private readonly ListBox _log = new() { Dock = DockStyle.Fill, HorizontalScrollbar = true, IntegralHeight = false, SelectionMode = SelectionMode.MultiExtended };
@@ -121,6 +126,7 @@ public sealed class MainForm : Form
         _chkUpdates.CheckedChanged += (_, _) => SaveConfig(showMessage: false);
         _flSend.CheckedChanged += (_, _) => { if (!_loadingUi) SaveConfig(showMessage: false); };
         _flDiag.CheckedChanged += (_, _) => { if (!_loadingUi) SaveConfig(showMessage: false); };
+        _modHook.CheckedChanged += (_, _) => { if (!_loadingUi) SaveConfig(showMessage: false); };
         _flInject.CheckedChanged += (_, _) => { if (!_loadingUi) SaveConfig(showMessage: false); };
         _chkPre.CheckedChanged += (_, _) => SaveConfig(showMessage: false);
         _btnCheck.Click += async (_, _) => await _updates.CheckAsync(manual: true);
@@ -199,6 +205,7 @@ public sealed class MainForm : Form
         fchecks.Controls.Add(_flSend);
         fchecks.Controls.Add(_flInject);
         fchecks.Controls.Add(_flDiag);
+        fchecks.Controls.Add(_modHook);
         AddRow(fgrid, "", fchecks);
         AddRow(fgrid, "Flight:", _flStatus);
         flight.Controls.Add(fgrid);
@@ -537,6 +544,7 @@ public sealed class MainForm : Form
         _flSend.Checked = c.FlightMirrorSend;
         _flInject.Checked = c.FlightMirrorInject;
         _flDiag.Checked = c.FlightDiagnostics;
+        _modHook.Checked = c.ModHook;
         _host.Text = c.ServerHost;
         _port.Value = Math.Clamp(c.ServerPort, 1, 65535);
         _autoConnect.Checked = c.AcceptAutoConnect;
@@ -580,6 +588,7 @@ public sealed class MainForm : Form
         c.FlightMirrorSend = _flSend.Checked;
         c.FlightMirrorInject = _flInject.Checked;
         c.FlightDiagnostics = _flDiag.Checked;
+        c.ModHook = _modHook.Checked;
         return c;
     }
 

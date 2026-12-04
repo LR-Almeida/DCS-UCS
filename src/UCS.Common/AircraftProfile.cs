@@ -24,8 +24,9 @@ public sealed class AircraftProfile
     public int Schema { get; set; } = 1;
     /// <summary>3 = trim commands (<see cref="Trim"/>); 4 = axis commands from the mod's bindings;
     /// 5 = external states (<see cref="External"/>); 6 = external states with per-arg commands;
-    /// 7 = cargo doors no longer excluded; 8 = door gunner ROE (AH-6J / MH-6J).</summary>
-    public const int CurrentSchema = 8;
+    /// 7 = cargo doors no longer excluded; 8 = door gunner ROE (AH-6J / MH-6J);
+    /// 9 = relative knobs synced by value (<see cref="Knobs"/>), no longer as switches.</summary>
+    public const int CurrentSchema = 9;
     /// <summary>Flight-control animation args (stick, pedals, collective...), mirrored from whoever flies.</summary>
     public List<FlightArg>? Flight { get; set; }
     /// <summary>The mod's cyclic trim commands (null when the mod declares none).</summary>
@@ -37,6 +38,8 @@ public sealed class AircraftProfile
     public Dictionary<string, List<int>>? FlightCommands { get; set; }
     /// <summary>External-model states the mod changes only from the keyboard (doors, landing light...).</summary>
     public List<ExternalGroup>? External { get; set; }
+    /// <summary>Relative knobs synced by the value they set (UH-60L HSI heading / course).</summary>
+    public List<KnobControl>? Knobs { get; set; }
 
     public static readonly JsonSerializerOptions Json = new()
     {
@@ -110,6 +113,24 @@ public sealed class TrimCommands
 /// settled value of one of <see cref="Args"/> differs, the other seat presses the mod's own command (learning
 /// which one of <see cref="Commands"/> changes that argument).
 /// </summary>
+/// <summary>
+/// A relative knob (each click adds or removes a step to a value the mod keeps, e.g. the UH-60L HSI heading
+/// and course set knobs): its animation says nothing about the value, so the value itself is synced, read
+/// from the cockpit parameter the mod writes it to, and the other seat clicks until it has the same value.
+/// </summary>
+public sealed class KnobControl
+{
+    public int Arg { get; set; }
+    public int DeviceId { get; set; }
+    public int CommandId { get; set; }
+    /// <summary>Cockpit parameter holding the value (get_param_handle name).</summary>
+    public string Param { get; set; } = "";
+    /// <summary>Value change per click.</summary>
+    public double Step { get; set; } = 1;
+    /// <summary>Values wrap around at this period (360 for a compass heading), 0 = no wrap.</summary>
+    public double Wrap { get; set; }
+}
+
 public sealed class ExternalGroup
 {
     public List<int> Args { get; set; } = new();

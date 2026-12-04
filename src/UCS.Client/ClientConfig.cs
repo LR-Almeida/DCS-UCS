@@ -21,6 +21,11 @@ public sealed class ClientConfig
     public bool IncludePreReleases { get; set; } = true;
     /// <summary>Version the user chose to skip in the update pop-up.</summary>
     public string SkippedVersion { get; set; } = "";
+    /// <summary>
+    /// Append the one-line UCS hook to the cockpit scripts of mods with a profile (stops door / gunner
+    /// flicker in the seat that does not own the aircraft). Off removes it. See ModHookManager.
+    /// </summary>
+    public bool ModHook { get; set; } = true;
     /// <summary>Saved UCS servers (Favorites tab).</summary>
     public List<FavoriteServer> Favorites { get; set; } = new();
 

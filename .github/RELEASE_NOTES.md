@@ -17,6 +17,30 @@
 Windows 10/11 x64. No .NET install needed (self-contained). The executables are not code-signed yet, so
 Windows SmartScreen may warn on first run.
 
+## What's new in 0.1.13-alpha
+
+- **New: mod hook (on by default) - no more flickering doors / door gunners in the copilot seat.** In multicrew,
+  the seat that does not own the aircraft draws the owner's doors and gunners received over the network while
+  its own copy of the mod script draws them too. UCS-Client now appends one line, marked `-- UCS hook`, to the
+  cockpit scripts that animate the external model, for the mods you have a UCS profile for (only in
+  `Saved Games\DCS\Mods`). In that seat the line leaves those animations to the network and hands the mod's own
+  value to UCS, which sends it to the crew: no flicker, and a door opened by the copilot starts moving for the
+  pilot in ~0.6 s (was ~1.7 s). The seat that owns the aircraft is not affected.
+  - Checked at every start and after a profile is generated, so a mod update or a new mod gets it again.
+  - Turning the option off ("Mod hook" in the Flight controls box) or uninstalling UCS removes the line and
+    gives the files back exactly as they were (a copy is kept in `%APPDATA%\DCS-UCS\mod-hook-backup`).
+  - Takes effect the next time the aircraft is loaded. Servers that check mod files for integrity may object.
+- **Fix: UH-60L HSI heading and course knobs not in sync between the crew** (both HSIs). They are relative
+  knobs (each click adds a degree), so syncing their animation replayed one click per change, always the same
+  way. The heading / course value itself is now synced; the other seat turns the knob the shortest way until it
+  matches. Each HSI stays independent of the other one, as in the mod and the real aircraft (the CRS HDG
+  PLT/CPLT switch picks which one the flight director uses). Profiles are regenerated once (schema 9).
+- **Fix: UH-60L trim not handed over** when taking the controls: DCS snaps the axis to your physical stick for
+  one frame, which was taken for your hand and cancelled the hand-over. Only a sustained move cancels it now.
+- **Faster ROE / doors from the copilot seat** (decision after 0.5 s, the pilot's seat presses 0.1 s after
+  the crew's state; was 1.0 s / 0.3 s).
+- **Everyone in the crew should update to 0.1.13.** Restart DCS after updating.
+
 ## What's new in 0.1.12-alpha
 
 - **Fix: cockpit settings reset when a crew member joins.** The joining seat's UCS was active ~30 s before DCS

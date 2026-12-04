@@ -131,13 +131,15 @@ public sealed class SyncEngine : IDisposable
         _timer.Change(500, 500);
         Log?.Invoke($"UCS-Client {Protocol.Version} started. Waiting for DCS (UDP 5051/5053)...");
         if (_cfg.ConnectOnStartup) _ = ConnectAsync();
+        SyncModHook();
     }
 
     public void UpdateConfig(ClientConfig cfg)
     {
-        bool roomChanged, flightChanged, injectChanged;
+        bool roomChanged, flightChanged, injectChanged, hookChanged;
         lock (_gate)
         {
+            hookChanged = _cfg.ModHook != cfg.ModHook;
             roomChanged = _cfg.ManualRoom != cfg.ManualRoom || _cfg.PilotName != cfg.PilotName ||
                           _cfg.AutoDetectPilotName != cfg.AutoDetectPilotName;
             injectChanged = _cfg.FlightMirrorInject != cfg.FlightMirrorInject;
@@ -151,6 +153,27 @@ public sealed class SyncEngine : IDisposable
                 ? "Flight mirror ON (automatic): while you do not have the controls, your stick, pedals and collective follow the crew member flying."
                 : "Flight mirror OFF.");
         if (flightChanged) SendFlightMode();
+        if (hookChanged) SyncModHook();
+    }
+
+    /// <summary>Adds / removes the mod hook line (background; see ModHookManager).</summary>
+    private void SyncModHook()
+    {
+        bool enabled;
+        lock (_gate) enabled = _cfg.ModHook;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var pm = new ProfileManager();   // own cache: the engine's one is not thread-safe
+                var msg = ModHookManager.Sync(enabled, a => pm.Find(a) != null);
+                if (msg != null) Log?.Invoke(msg + (enabled ? " Takes effect the next time the aircraft is loaded in DCS." : ""));
+            }
+            catch (Exception ex)
+            {
+                Log?.Invoke("Mod hook: " + ex.Message);
+            }
+        });
     }
 
     // ------------------------------------------------------------------ status
@@ -563,7 +586,7 @@ public sealed class SyncEngine : IDisposable
         if (msg.Values == null || msg.Values.Count == 0) return;
         lock (_gate)
         {
-            if (IsStandby || _profile?.External == null) return;
+            if (IsStandby || _profile == null || (_profile.External == null && _profile.Knobs == null)) return;
             if (!string.Equals(msg.Aircraft, _profileAircraft, StringComparison.OrdinalIgnoreCase)) return;
         }
         _bridge.SendToExport("EXTSET|" + string.Join(";", msg.Values.Select(kv =>
@@ -581,6 +604,10 @@ public sealed class SyncEngine : IDisposable
         var ext = profile.External ?? new List<ExternalGroup>();
         _bridge.SendToExport("EXTDEF|" + string.Join("|", ext.Select(g => $"{string.Join(",", g.Args)}:{string.Join(",", g.Commands)}:" +
             string.Join("/", (g.Prefer ?? new Dictionary<int, List<int>>()).Select(kv => $"{kv.Key}>{string.Join(",", kv.Value)}")))));
+        // KNOBDEF|<arg>:<dev>:<cmd>:<param>:<step>:<wrap>;...  relative knobs synced by value (empty = none)
+        static string D(double d) => d.ToString("0.####", CultureInfo.InvariantCulture);
+        _bridge.SendToExport("KNOBDEF|" + string.Join(";", (profile.Knobs ?? new List<KnobControl>())
+            .Select(k => $"{k.Arg}:{k.DeviceId}:{k.CommandId}:{k.Param}:{D(k.Step)}:{D(k.Wrap)}")));
         var t = profile.Trim;
         _bridge.SendToExport(t is { CanHandOver: true }
             ? $"TRIM|{t.Release}|{t.ReleaseEnd}|{t.Set}|{t.Reset}"
@@ -1086,6 +1113,7 @@ public sealed class SyncEngine : IDisposable
                 result.Profile.Save(path);
                 Log?.Invoke($"Profile generated: {result.Profile.Args.Count} controls, {result.FlightArgs} flight-control animations, " +
                             $"mod {Fmt(result.Profile.ModVersion)} ({result.Method}).");
+                SyncModHook();   // a new or updated mod: (re)add the hook line
             }
             catch (Exception ex)
             {

@@ -50,7 +50,7 @@
 -- =============================================================================
 
 local UCS = {
-    version       = "0.1.12-alpha",
+    version       = "0.1.13-alpha",
     host          = "127.0.0.1",
     sendPort      = 5051,
     listenPort    = 5052,
@@ -107,6 +107,10 @@ UCS.injected     = {}        -- axis -> last injected -1..1 value
 UCS.cal          = {}        -- axis -> { idx = candidate in use, ok = calibrated, since = }
 UCS.fcmdsText    = ""
 UCS.diag         = nil
+UCS.hookW        = {}        -- mod hook: this seat's own value of args the network draws (UCS_W<arg>)
+UCS.knobs        = {}        -- relative knobs synced by value { arg=, dev=, cmd=, param=, step=, wrap= }
+UCS.knobByArg    = {}
+UCS.knobText     = nil
 
 local dcsLog = log -- DCS global logging module (may be nil in old versions)
 local function log(msg)
@@ -199,6 +203,8 @@ local function goStandby(reason)
     UCS.lastValues = {}
     UCS.ignoreUntil = {}
     UCS.readyAt, UCS.readyMT, UCS.warm, UCS.pendingSet, UCS.snapAt = nil, nil, false, {}, nil
+    for _, k in ipairs(UCS.knobs or {}) do k.sent, k.target, k.fullText = nil, nil, nil end
+    UCS.hookW, UCS.nextHookRead = {}, nil
     resetFlightState()
 end
 
@@ -268,7 +274,7 @@ local function applyRemote(payload)
         local arg = tonumber(kv[1])
         local val = tonumber(kv[2])
         if arg and val then
-            local def = UCS.profile.args[arg]
+            local def = not UCS.knobByArg[arg] and UCS.profile.args[arg]   -- knobs: synced by value
             -- Already in the requested position: do nothing. Some mods implement switches
             -- as toggles (each click flips the state, ignoring the value), so "clicking"
             -- a switch that already matches would invert it (e.g. UH-60L doors).
@@ -437,10 +443,30 @@ local function handleMessage(msg)
             log("External states: " .. #groups .. " group(s)")
             if UCS.diag then diagClose(); diagOpen() end   -- columns for the new external states
         end
+    elseif kind == "KNOBDEF" then
+        local text = parts[2] or ""
+        if text ~= UCS.knobText then
+            UCS.knobText = text
+            UCS.knobs, UCS.knobByArg = {}, {}
+            for _, entry in ipairs(split(text, ";")) do
+                local f = split(entry, ":")
+                local k = { arg = tonumber(f[1]), dev = tonumber(f[2]), cmd = tonumber(f[3]), param = f[4],
+                            step = tonumber(f[5]) or 1, wrap = tonumber(f[6]) or 0 }
+                if k.arg and k.dev and k.cmd and k.param and k.param ~= "" and k.step > 0 then
+                    table.insert(UCS.knobs, k)
+                    UCS.knobByArg[k.arg] = k
+                end
+            end
+            log("Relative knobs: " .. #UCS.knobs)
+        end
     elseif kind == "EXTSET" then
         local t = wall()
         for _, e in ipairs(split(parts[2] or "", ";")) do
             local kv = split(e, "=")
+            local knob = string.match(kv[1] or "", "^k(%d+)$")
+            local k = knob and UCS.knobByArg[tonumber(knob)]
+            local kval = tonumber(kv[2])
+            if k and kval then k.target, k.targetAt = kval, t end
             local arg, val = tonumber(kv[1]), tonumber(kv[2])
             if arg and val and UCS.ext.byArg[arg] then
                 -- the crew confirming a state this seat sent is not a change of theirs (field test
@@ -508,6 +534,7 @@ local function scanArguments()
     UCS.forceAll = false
     for arg, _ in pairs(UCS.profile.args) do
         local ok, val = pcall(cockpit.get_argument_value, cockpit, arg)
+        if UCS.knobByArg[arg] then ok = false end   -- relative knob: its animation is not its value
         if ok and type(val) == "number" then
             local entry = arg .. "=" .. string.format("%.3f", val)
             if force then
@@ -609,7 +636,8 @@ end
 local function startHandoff(t)
     if not trimSupported() then return end
     -- every trimmed axis must be calibrated, or so close to centre that its direction does not matter
-    local h = { stage = 1, due = t, axes = {} }
+    -- the trim is set 0.1 s later: a snap of the axes to this seat's joystick happens first and is undone
+    local h = { stage = 1, due = t + 0.1, axes = {} }
     for _, axis in ipairs(trimAxes()) do
         local cal, cands, inj = UCS.cal[axis], UCS.fcmds[axis], UCS.injected[axis]
         local c = cands and cal and cands[cal.idx]
@@ -680,12 +708,31 @@ end
 
 local function runHandoff(t)
     local h = UCS.handoff
-    if not h or t < h.due then return end
+    if not h then return end
     local tr = UCS.trim
     if h.stage < 4 then
+        -- every frame until the trim is set: DCS can snap an axis to this seat's physical joystick at the
+        -- moment the controls change (field test 2026-12-04, UH-60L: roll 0.87 -> 0.00 within 20 ms, no
+        -- hand moves that fast). Put the crew member's input back and wait; only a stick that keeps
+        -- leaving the goal frame after frame is a hand.
         local moved = handoffMoved(h, GetDevice(0))
-        if next(moved) then cancelHandoff(h, t, moved, h.stage == 2); return end
+        local hand = {}
+        for axis, _ in pairs(moved) do
+            local a = h.axes[axis]
+            a.off = (a.off or 0) + 1
+            if a.off >= 6 then hand[axis] = true end
+        end
+        if next(hand) then cancelHandoff(h, t, hand, h.stage == 2); return end
+        if next(moved) then
+            for axis, _ in pairs(moved) do
+                local a = h.axes[axis]
+                pcall(LoSetCommand, a.cmd, a.value * a.sign)
+            end
+            if t >= h.due then h.due = t + 0.05 end   -- never set the trim on a snapped frame
+            return
+        end
     end
+    if t < h.due then return end
     if h.stage == 1 then
         if tr.release and tr.releaseEnd then pcall(LoSetCommand, tr.release, 1) else pcall(LoSetCommand, tr.set, 1) end
         h.stage, h.due = 2, t + 0.15
@@ -711,10 +758,17 @@ local function runHandoff(t)
                 local v = readArg(cockpit, a.f.arg)
                 if v and math.abs(toAxis(a.f, v) - a.goal) > 0.15 then
                     -- the trim is already captured (from the crew member's position); the pilot now
-                    -- moves this stick: it is theirs, compensating would fight their hand
-                    a.user = true
-                    h.moved = h.moved or {}
-                    table.insert(h.moved, axis)
+                    -- moves this stick: it is theirs, compensating would fight their hand. A single
+                    -- snapped frame is not a hand: put the input back and look again.
+                    a.off4 = (a.off4 or 0) + 1
+                    if a.off4 >= 6 then
+                        a.user = true
+                        h.moved = h.moved or {}
+                        table.insert(h.moved, axis)
+                    else
+                        pcall(LoSetCommand, a.cmd, a.value * a.sign)
+                        done = false
+                    end
                 elseif v then
                     local trimNow = toAxis(a.f, v) - a.value
                     local want = a.goal - trimNow
@@ -954,7 +1008,33 @@ local function extReset()
     UCS.ext.startAt = nil
 end
 
+-- Mod hook (UCS-ModHook.lua, 0.1.13): in the seat that does not own the aircraft, the mod's writes to an
+-- argument the network drives are left out (no flicker) and its own value is published as the cockpit
+-- parameter UCS_W<arg>: that is this seat's state, the drawn one is the owner's.
+local function hookFrame(t)
+    if t < (UCS.nextHookRead or 0) then return end
+    UCS.nextHookRead = t + 0.05
+    local w = {}
+    if type(list_cockpit_params) == "function" then
+        local ok, list = pcall(list_cockpit_params)
+        if ok and type(list) == "string" then
+            for a, v in string.gmatch(list, "%f[%w_]UCS_W(%d+):%s*([%-%d%.eE]+)") do
+                local arg, val = tonumber(a), tonumber(v)
+                if arg and val then w[arg] = val end
+            end
+        end
+    end
+    for arg, _ in pairs(w) do
+        if UCS.hookW[arg] == nil and UCS.ext.byArg[arg] then
+            send("DIAG|Mod hook: arg " .. arg .. " is drawn from the crew's aircraft, this seat's own value is kept by the hook")
+        end
+    end
+    UCS.hookW = w
+end
+
 local function extRead(arg)
+    local hv = UCS.hookW[arg]
+    if hv ~= nil then return hv end
     local ok, v = pcall(LoGetAircraftDrawArgumentValue, arg)
     if ok and type(v) == "number" then return v end
     return nil
@@ -1124,10 +1204,12 @@ local function extFrame(t)
                 -- a change made in this seat (not by one of our presses): an older crew state must not undo it
                 if extIsOwn(e, arg, t, l.v) then e.ownAt[arg] = t end
             end
-        elseif owner and e.primed and not flickering and extCands(e, arg) and (e.early[arg] or extTarget(e.base[arg])) then
+        elseif (owner or UCS.hookW[arg] ~= nil) and e.primed and not flickering and extCands(e, arg)
+            and (e.early[arg] or extTarget(e.base[arg])) then
             -- the seat that owns the aircraft (its state is what the others see) announces an on/off
             -- state as soon as it starts moving, and again if it reverses, so the other seats know at
-            -- once who changed it and where it is going
+            -- once who changed it and where it is going. So does a seat whose own value the mod hook
+            -- keeps apart (no flicker mixes it with the owner's).
             local dv = e.dv[arg] or 0
             local target = math.abs(dv) > 0.015 and (dv > 0 and 1 or 0) or nil
             if target and target ~= e.early[arg] and math.abs(l.v - (e.base[arg] or l.v)) > 0.05 then
@@ -1215,7 +1297,7 @@ local function extFrame(t)
                     extApply(e, arg, t)
                     return
                 end
-            elseif t - f.since > 1.0 and not f.announced then
+            elseif t - f.since > 0.5 and not f.announced then
                 -- no new state from the crew member: the change was made in this seat, send it to them
                 mine = extTarget(base) or extFlickerLocal(f, r)
                 if mine and r and math.abs(mine - r) < 0.3 then mine = nil end   -- nothing to tell them
@@ -1253,7 +1335,7 @@ local function extFrame(t)
     -- 4b) settled differences
     for arg, r in pairs(e.remote) do
         local l = e.loc[arg]
-        if l and not e.blocked[arg] and not extFlickering(e, arg, t) and t - (e.remoteAt[arg] or t) >= 0.3
+        if l and not e.blocked[arg] and not extFlickering(e, arg, t) and t - (e.remoteAt[arg] or t) >= 0.1
             and t - (e.lastJump[arg] or -100) > 2.5
             and extSettled(e, arg, t, 1.0)
             and l.v >= -0.05 and r >= -0.05 and math.abs(l.v - r) > 0.3
@@ -1264,6 +1346,69 @@ local function extFrame(t)
     end
 end
 UCS.extReset = extReset
+
+-- -----------------------------------------------------------------------------
+-- Relative knobs (0.1.13): each click adds a step to a value the mod keeps (UH-60L HSI heading and
+-- course). The value is read from the cockpit parameter the mod writes it to and sent as "k<arg>"
+-- with the external states; the other seat clicks the knob until it has the same value.
+-- -----------------------------------------------------------------------------
+local function knobDiff(k, from, to)
+    local d = to - from
+    if k.wrap and k.wrap > 0 then
+        d = math.fmod(d, k.wrap)
+        if d > k.wrap / 2 then d = d - k.wrap elseif d < -k.wrap / 2 then d = d + k.wrap end
+    end
+    return d
+end
+
+local function knobFrame(t)
+    if #UCS.knobs == 0 or not UCS.warm or t < (UCS.nextKnob or 0) then return end
+    UCS.nextKnob = t + 0.1
+    if type(list_cockpit_params) ~= "function" then return end
+    local ok, list = pcall(list_cockpit_params)
+    if not ok or type(list) ~= "string" then return end
+    local out = {}
+    local full = t >= (UCS.nextKnobFull or 0)
+    if full then UCS.nextKnobFull = t + 5 end
+    for _, k in ipairs(UCS.knobs) do
+        local v = tonumber(string.match(list, "%f[%w_]" .. k.param .. ":%s*(%-?[%d%.]+)"))
+        if v then
+            if k.target and extOwner() and t - (k.ownAt or -100) < 1.5 then
+                -- both seats turned it at once: the seat that owns the aircraft keeps its value
+                k.target = nil
+                k.sent, k.ownAt = v, t
+                table.insert(out, "k" .. k.arg .. "=" .. string.format("%.3f", v))
+            end
+            if k.target then
+                local n = knobDiff(k, v, k.target) / k.step
+                n = n >= 0 and math.floor(n + 0.5) or -math.floor(-n + 0.5)
+                if n == 0 or t - (k.targetAt or t) > 5 then
+                    k.target, k.sent = nil, v        -- reached (or given up): not a change of this seat
+                else
+                    local dev = GetDevice(k.dev)
+                    local s = n > 0 and 1 or -1
+                    for _ = 1, math.min(math.abs(n), 20) do
+                        if dev then pcall(dev.performClickableAction, dev, k.cmd, s * 0.1) end
+                    end
+                end
+            elseif k.sent == nil then
+                k.sent = v                           -- first value: primed, the crew member's state wins
+            elseif math.abs(knobDiff(k, k.sent, v)) >= k.step * 0.5 then
+                k.sent, k.ownAt = v, t
+                table.insert(out, "k" .. k.arg .. "=" .. string.format("%.3f", v))
+            end
+            if full and not k.target then
+                k.fullText = "k" .. k.arg .. "=" .. string.format("%.3f", v)
+            end
+        end
+    end
+    if #out > 0 then send("EXT|" .. table.concat(out, ";")) end
+    if full then
+        local all = {}
+        for _, k in ipairs(UCS.knobs) do if k.fullText then table.insert(all, k.fullText) end end
+        if #all > 0 then send("EXTFULL|" .. table.concat(all, ";")) end   -- kept by the client for late joiners
+    end
+end
 extReset()
 
 -- -----------------------------------------------------------------------------
@@ -1452,7 +1597,9 @@ LuaExportAfterNextFrame = function()
             if cockpit then
                 local w = wall()
                 updateControl(w)
+                hookFrame(w)
                 extFrame(w)
+                knobFrame(w)
                 sendFlight(cockpit, w)
                 injectFlight(cockpit, w)
                 if UCS.diag then diagFrame(cockpit, w) end

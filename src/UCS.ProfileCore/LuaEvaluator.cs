@@ -288,6 +288,8 @@ end })
             if (argValue != null && argValue.Type == DataType.Number && Math.Abs(argValue.Number) is > 0 and < 0.99)
                 kind = ElementKinds.Multi;
         }
-        return new ClickableElement(key, hint.Length > 0 ? hint : key, device.Value, command.Value, argId.Value, kind);
+        var rel = First(t, "relative");
+        var relative = kind == ElementKinds.Axis && rel != null && rel.Type == DataType.Boolean && rel.Boolean;
+        return new ClickableElement(key, hint.Length > 0 ? hint : key, device.Value, command.Value, argId.Value, kind, relative);
     }
 }

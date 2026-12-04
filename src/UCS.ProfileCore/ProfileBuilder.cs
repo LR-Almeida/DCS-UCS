@@ -120,6 +120,17 @@ public static class ProfileBuilder
             result.Warnings.Add("External state scan failed: " + ex.Message);
         }
 
+        // Relative knobs (HSI heading / course...): synced by the value they set, not as switches.
+        try
+        {
+            var knobs = KnobParser.Parse(scriptsDir, elements.Where(e => e.Relative && profile.Args.ContainsKey(e.ArgId)), result.Warnings);
+            profile.Knobs = knobs.Count > 0 ? knobs : null;
+        }
+        catch (Exception ex)
+        {
+            result.Warnings.Add("Relative knob scan failed: " + ex.Message);
+        }
+
         // Input commands of the flight axes, from the mod's own joystick bindings.
         try
         {

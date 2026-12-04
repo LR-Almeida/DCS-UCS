@@ -7,7 +7,7 @@
 #define AppName "DCS-UCS"
 #define AppFullName "DCS-UCS (Universal Control Sync)"
 #ifndef AppVersion
-  #define AppVersion "0.1.12-alpha"
+  #define AppVersion "0.1.13-alpha"
 #endif
 #define AppPublisher "DCS-UCS contributors"
 ; Numeric x.y.z.0 for the Windows version resource ("0.1.10-alpha" -> "0.1.10.0")
@@ -106,6 +106,7 @@ Filename: "{app}\UCS-Client.exe"; Flags: nowait runasoriginaluser; Check: IsInAp
 Type: files; Name: "{app}\install-options.ini"
 
 [UninstallRun]
+Filename: "{app}\UCS-Client.exe"; Parameters: "--remove-mod-hooks"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveModHooks"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""DCS-UCS Server"""; Flags: runhidden; RunOnceId: "DelFirewall"
 
 [Code]

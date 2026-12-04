@@ -9,6 +9,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\Lua\UCS-ModHook.lua" LogicalName="UCS-ModHook.lua" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\UCS.Common\UCS.Common.csproj" />
     <ProjectReference Include="..\UCS.ProfileCore\UCS.ProfileCore.csproj" />
   </ItemGroup>

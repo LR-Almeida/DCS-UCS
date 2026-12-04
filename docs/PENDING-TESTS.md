@@ -246,3 +246,40 @@ Logs in `test-logs\2026-12-04-Pedro` (Chimera server, UH-60L / MH-6J).
       (schema stayed 7, so the generator from 0.1.10 kept the old profile without the ROE group). Schema 8
       now. To test: client log shows the profile regenerated; M in one seat -> "arg 610 synced" in the other;
       shots not doubled
+
+## Third field test (2026-12-04, 0.1.12) and fixes after it
+
+Client log / diag CSVs in `G:\Jogos\DCS\Logs\UCS` (03:16 and 03:27 sessions, Chimera SY).
+
+- [x] MH-6J ROE synced in both seats ("arg 610 synced with key command 10141")
+- [ ] FAILED, fixed after 0.1.12: UH-60L trim not handed over. 4 of 7 hand-overs failed: 2 cancelled with
+      "you moved the stick (roll)" although the CSV shows roll 0.87 -> 0.00 within 20 ms of taking the controls
+      (DCS snapping the axis to the receiver's physical stick, not a hand); 1 skipped (pitch not calibrated).
+      Now the crew member's input is put back every frame until the trim is set (trim set 0.1 s after the
+      change, never on a snapped frame); only 6 frames off the goal count as a hand. Verified offline (sim.lua:
+      single / double snap -> trim 0.87 handed over; continuous hand -> cancelled at 0.16 s)
+- [ ] ROE / doors from the copilot seat ~3 s late: copilot decides after 0.5 s of flicker (was 1.0), owner seat
+      presses 0.1 s after the crew state (was 0.3). Offline: door starts on the pilot side ~1.5 s after the key
+- [ ] FAILED, fixed after 0.1.12: UH-60L HSI heading / course knobs (both HSIs) not in sync between seats. They
+      are relative knobs (each click = +-1 deg on a script variable); the switch channel replayed the knob
+      animation, i.e. +1 deg per update whatever the turn. Now (schema 9) relative knobs are found by the profile
+      generator (clickabledata relative = true + "var = f(var + sign(value))" + "param:set(var)") and synced by
+      value: the cockpit parameter (PILOT_HSI_HDGBUG / CRSBUG, COPILOT_...) is sent as "k<arg>" with the external
+      states, the other seat clicks the shortest way until it matches; both turning the same knob at once -> the
+      pilot's value wins. Profile hash unchanged. Verified offline (knobs.lua: 4 scenarios OK, 0.1.12 fails all).
+      To test: each HSI HDG and CRS knob from each seat, both directions, across 360/0
+- [ ] NEW: "Mod hook" option (Client, on by default; user decision 2026-12-04). UCS-Client appends one line
+      ("-- UCS hook") to the cockpit scripts of mods with a profile that call set_aircraft_draw_argument_value
+      (not in comments); the line loads Saved Games\DCS\Scripts\UCS\UCS-ModHook.lua (embedded in the Client).
+      In a seat with crew index ~= 0, an arg seen written by someone else (the network) between two writes of
+      the script is left to the network; the script reads its own value back and it is published as the
+      cockpit param UCS_W<arg>, which the Export uses as this seat's state (and announces at once, like the
+      owner). Re-checked at every Client start and after a profile is generated (mod updates / new mods);
+      option off or uninstall (--remove-mod-hooks) removes the line byte for byte; originals in
+      %APPDATA%\DCS-UCS\mod-hook-backup. Offline: door sim with hook 11/11, 0 visible jumps in the copilot seat
+      (1843 without), pilot door starts ~0.6 s after the copilot's key (~1.7 s without); hook file tested in a
+      fake cockpit env (Lua 5.1 pitfall found: no parameter named "arg" in a vararg function); add / update /
+      remove tested on a fake mod folder. To test in game: Log shows "Mod hook: added to N mod script(s)";
+      UH-60L doors and MH-6J gunners / ROE from the copilot seat, no flicker; dcs.log free of errors from
+      those scripts; turning the option off restores the files. Possible issue: servers with file integrity
+      checks for mods

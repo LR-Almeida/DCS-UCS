@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 namespace UCS.ProfileCore;
 
 /// <summary>A clickable cockpit element extracted from clickabledata.lua.</summary>
-public sealed record ClickableElement(string Key, string Hint, int DeviceId, int CommandId, int ArgId, string Kind);
+/// <param name="Relative">An axis whose clicks add or remove a step (relative = true in clickabledata.lua).</param>
+public sealed record ClickableElement(string Key, string Hint, int DeviceId, int CommandId, int ArgId, string Kind, bool Relative = false);
 
 public static partial class ElementKinds
 {
