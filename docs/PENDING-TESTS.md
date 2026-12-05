@@ -320,3 +320,26 @@ Logs in `test-logs/2026-12-05-Pedro` (both Client logs and dcs.logs), diag CSVs 
       as this seat's state. Now the hook also writes a counter UCS_WT<arg> and the Export takes a value only
       while that counter moves, and never in the seat that owns the aircraft. doors2.lua with STALE=1: 11/11
       (0.1.13: 6 checks FAIL)
+
+## Fifth field test (2026-12-05, 0.1.14 with Pedro) and fixes after it
+
+Logs: test-logs/2026-12-05-Pedro2 (MH-6J, then UH-60L; user's PC owner seat, Pedro seat 2).
+- [x] MH-6J gunner burst length synced (both seats)
+- [x] Doors / gunners no longer flicker (mod hook), external states synced in both aircraft
+- [ ] FAILED, reverted in 0.1.15: trim hand-over. The user prefers the 0.1.10 behaviour ("the initial bug was
+      simpler to deal with than the ones the new fixes bring"); fade cannot be turned off in the Little Birds.
+      In 0.1.14 the MH-6J hand-over was cancelled 4 times out of 4 ("you moved the stick", trim left at
+      centre). 0.1.15 runs the 0.1.10 algorithm again (no cancel, no snap re-injection, no hand detection,
+      5 s limit) and keeps only: UH-60L release + set, no writes to an axis already at centre, quick release
+      (0.3 s ramp) when the trim does not show in the stick 0.4 s after it was set (UH-60L Central: logged
+      "the trim did not show in the stick (pitch)" in all 3 UH-60L hand-overs). sim2.lua: no hold > 1.2 s.
+      Known again: a stick moved before the trim is captured (~0.15 s) becomes part of the trim
+- [ ] FAILED, fixed after 0.1.14: UH-60L AI gunner ROE not synced. It lives in the EFM, not in a draw arg: shown
+      by the indicator parameter GUNNER_ROE (0 HOLD / 1 FIRE) and set by EFM command 3057 with the value itself
+      (bindings "AI Gunner ROE - FIRE" value 1 / "- HOLD" value 0). New ProfileGen scan (KnobParser.ParseSetters,
+      schema 11): a command bound with value 1 and with value 0 (no "up") whose name has the same words as an
+      indicator parameter -> knob with Set = true (KNOBDEF 7th field "=", fake arg 91001+); the other seat sends
+      LoSetCommand(cmd, value) every 0.4 s until the parameter matches (5 s limit). Found only in the UH-60L.
+      roe.lua offline: both directions, quick toggles, both at once OK. To test: toggle the ROE (key or "ROE -
+      FIRE/HOLD") from each seat; the AI GUNNER ROE window shows the same word in both seats. Unknown: whether
+      the EFM of the seat that does not own the aircraft publishes GUNNER_ROE and takes the command

@@ -26,8 +26,9 @@ public sealed class AircraftProfile
     /// 5 = external states (<see cref="External"/>); 6 = external states with per-arg commands;
     /// 7 = cargo doors no longer excluded; 8 = door gunner ROE (AH-6J / MH-6J);
     /// 9 = relative knobs synced by value (<see cref="Knobs"/>), no longer as switches;
-    /// 10 = text toggles in <see cref="Knobs"/> (AH-6J / MH-6J gunner burst length).</summary>
-    public const int CurrentSchema = 10;
+    /// 10 = text toggles in <see cref="Knobs"/> (AH-6J / MH-6J gunner burst length);
+    /// 11 = states set by value in <see cref="Knobs"/> (UH-60L AI gunner ROE).</summary>
+    public const int CurrentSchema = 11;
     /// <summary>Flight-control animation args (stick, pedals, collective...), mirrored from whoever flies.</summary>
     public List<FlightArg>? Flight { get; set; }
     /// <summary>The mod's cyclic trim commands (null when the mod declares none).</summary>
@@ -136,6 +137,11 @@ public sealed class KnobControl
     /// of its own (90001...), not a draw argument. Null for a knob.
     /// </summary>
     public List<string>? Values { get; set; }
+    /// <summary>
+    /// State set by value (0.1.15, UH-60L AI gunner ROE): <see cref="CommandId"/> (a key command) is sent with
+    /// the parameter's value itself. <see cref="Arg"/> is a number of its own (91001...).
+    /// </summary>
+    public bool Set { get; set; }
 }
 
 public sealed class ExternalGroup

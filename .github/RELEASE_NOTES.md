@@ -17,6 +17,19 @@
 Windows 10/11 x64. No .NET install needed (self-contained). The executables are not code-signed yet, so
 Windows SmartScreen may warn on first run.
 
+## What's new in 0.1.15-alpha
+
+- **Trim hand-over back to how it worked in 0.1.10.** The changes made since then (cancel the hand-over when the
+  stick moves, put back DCS snaps, release the axis on any move) caused more trouble in flight than the original
+  issue. Kept from later versions: the UH-60L trim release + set, an axis already back at centre is no longer
+  held, and when the trim does not show in the stick (UH-60L "Cyclic Trim Type: Central") the input is released
+  in 0.3 s instead of being held for 5 s. Known again: moving the stick in the first ~0.15 s after taking the
+  controls adds that movement to the trim.
+- **Fix: UH-60L AI gunner ROE not synced.** The ROE is kept by the mod's flight model, not by an animation: the
+  profile generator now finds it (the "AI GUNNER ROE" indicator and the "ROE - FIRE / HOLD" commands) and the
+  other seat follows its value. Profiles are regenerated once (schema 11).
+- **Everyone in the crew should update to 0.1.15.** Restart DCS after updating.
+
 ## What's new in 0.1.14-alpha
 
 - **Fix: controls felt locked for a few moments after taking them.** During the trim hand-over UCS kept

@@ -125,6 +125,7 @@ public static class ProfileBuilder
         {
             var knobs = KnobParser.Parse(scriptsDir, elements.Where(e => e.Relative && profile.Args.ContainsKey(e.ArgId)), result.Warnings);
             knobs.AddRange(KnobParser.ParseToggles(scriptsDir, result.Warnings));
+            knobs.AddRange(KnobParser.ParseSetters(modDir, scriptsDir, result.Warnings));
             profile.Knobs = knobs.Count > 0 ? knobs : null;
         }
         catch (Exception ex)

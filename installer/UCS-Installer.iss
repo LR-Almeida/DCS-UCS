@@ -7,7 +7,7 @@
 #define AppName "DCS-UCS"
 #define AppFullName "DCS-UCS (Universal Control Sync)"
 #ifndef AppVersion
-  #define AppVersion "0.1.14-alpha"
+  #define AppVersion "0.1.15-alpha"
 #endif
 #define AppPublisher "DCS-UCS contributors"
 ; Numeric x.y.z.0 for the Windows version resource ("0.1.10-alpha" -> "0.1.10.0")

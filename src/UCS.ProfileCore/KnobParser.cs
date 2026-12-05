@@ -106,6 +106,83 @@ public static partial class KnobParser
         return toggles;
     }
 
+    public const int SetterArgBase = 91000;
+
+    /// <summary>
+    /// States kept by the mod's flight model (EFM), set by a command whose value is the state itself, e.g.
+    /// UH-60L AI gunner ROE (field test 2026-12-05):
+    ///     {down = EFM_commands.gunnersROE, value_down = 1.0, name = 'AI Gunner ROE - FIRE'}
+    ///     {down = EFM_commands.gunnersROE, value_down = 0.0, name = 'AI Gunner ROE - HOLD'}
+    /// and shown by an indicator reading the cockpit parameter GUNNER_ROE (same words as the command).
+    /// No draw argument changes: synced by the parameter's value, the other seat sends the command with it.
+    /// </summary>
+    public static List<KnobControl> ParseSetters(string modDir, string scriptsDir, List<string>? warnings = null)
+    {
+        var result = new List<KnobControl>();
+        var bindings = ModLocator.FindFile(modDir, "default.lua", "keyboard") ?? ModLocator.FindFile(modDir, "default.lua", "joystick");
+        if (bindings == null || !Directory.Exists(scriptsDir)) return result;
+        string input;
+        try { input = Regex.Replace(File.ReadAllText(bindings), @"--.*$", "", RegexOptions.Multiline); } catch { return result; }
+
+        // commands bound once with value 1 and once with value 0, as a plain press (no "up")
+        var values = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (Match m in Regex.Matches(input, @"\{[^{}]*\}"))
+        {
+            var b = m.Value;
+            if (Regex.IsMatch(b, @"(?<!\w)up\s*=") || Regex.IsMatch(b, @"cockpit_device_id")) continue;
+            var d = Regex.Match(b, @"(?<!\w)down\s*=\s*([A-Za-z_]\w*\.\w+)");
+            var v = Regex.Match(b, @"value_down\s*=\s*(-?[\d\.]+)");
+            if (!d.Success || !v.Success) continue;
+            if (!double.TryParse(v.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var val)) continue;
+            if (!values.TryGetValue(d.Groups[1].Value, out var set)) values[d.Groups[1].Value] = set = new();
+            set.Add(val == 0 ? "0" : val == 1 ? "1" : "x");
+        }
+        var setters = values.Where(kv => kv.Value.Contains("0") && kv.Value.Contains("1") && !kv.Value.Contains("x"))
+                            .Select(kv => kv.Key).ToList();
+        if (setters.Count == 0) return result;
+
+        // parameters shown by the cockpit indicators
+        var pars = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var f in Directory.EnumerateFiles(scriptsDir, "*.lua", SearchOption.AllDirectories))
+        {
+            string text;
+            try { text = File.ReadAllText(f); } catch { continue; }
+            foreach (Match m in Regex.Matches(text, @"element_params\s*=\s*\{\s*""(\w+)""")) pars.Add(m.Groups[1].Value);
+        }
+
+        Dictionary<string, int>? cmds = null;
+        foreach (var key in setters.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            var words = Words(key[(key.IndexOf('.') + 1)..]);
+            var param = pars.Where(p => Words(p) == words).OrderBy(p => p, StringComparer.Ordinal).FirstOrDefault();
+            if (param == null || result.Any(r => r.Param == param)) continue;
+            cmds ??= AxisCommandParser.EvaluateCommandDefs(scriptsDir, warnings);
+            if (!cmds.TryGetValue(key, out var id) || id <= 0) continue;
+            result.Add(new KnobControl
+            {
+                Arg = SetterArgBase + result.Count + 1,
+                DeviceId = 0,
+                CommandId = id,
+                Param = param,
+                Step = 1,
+                Wrap = 0,
+                Set = true,
+            });
+        }
+        return result;
+    }
+
+    // "gunnersROE" / "GUNNER_ROE" -> "gunner roe" (lower case, singular)
+    private static string Words(string name)
+    {
+        var parts = Regex.Matches(name, @"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+").Select(m =>
+        {
+            var w = m.Value.ToLowerInvariant();
+            return w.Length > 3 && w.EndsWith('s') ? w[..^1] : w;
+        });
+        return string.Join(" ", parts);
+    }
+
     // command == Keys.X then if v == 'A' then v = 'B' else v = 'A' end
     [GeneratedRegex(@"command\s*==\s*(Keys\.\w+)\s+then\s+if\s+([A-Za-z_]\w*)\s*==\s*['""](\w+)['""]\s+then\s+\2\s*=\s*['""](\w+)['""]\s+else\s+\2\s*=\s*['""](\w+)['""]\s+end")]
     private static partial Regex ToggleRegex();

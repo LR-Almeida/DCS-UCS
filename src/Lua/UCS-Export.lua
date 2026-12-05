@@ -50,7 +50,7 @@
 -- =============================================================================
 
 local UCS = {
-    version       = "0.1.14-alpha",
+    version       = "0.1.15-alpha",
     host          = "127.0.0.1",
     sendPort      = 5051,
     listenPort    = 5052,
@@ -453,7 +453,10 @@ local function handleMessage(msg)
                 local f = split(entry, ":")
                 local k = { arg = tonumber(f[1]), dev = tonumber(f[2]), cmd = tonumber(f[3]), param = f[4],
                             step = tonumber(f[5]) or 1, wrap = tonumber(f[6]) or 0 }
-                if f[7] and f[7] ~= "" then
+                if f[7] == "=" then
+                    -- state set by value (UH-60L AI gunner ROE): the command is sent with the value itself
+                    k.set = true
+                elseif f[7] and f[7] ~= "" then
                     -- text toggle: the parameter holds one of these words, one key press = next word
                     k.values = split(f[7], "/")
                     k.wrap, k.step = #k.values, 1
@@ -644,8 +647,7 @@ end
 local function startHandoff(t)
     if not trimSupported() then return end
     -- every trimmed axis must be calibrated, or so close to centre that its direction does not matter
-    -- the trim is set 0.1 s later: a snap of the axes to this seat's joystick happens first and is undone
-    local h = { stage = 1, due = t + 0.1, axes = {}, t0 = t }
+    local h = { stage = 1, due = t, axes = {} }
     for _, axis in ipairs(trimAxes()) do
         local cal, cands, inj = UCS.cal[axis], UCS.fcmds[axis], UCS.injected[axis]
         local c = cands and cal and cands[cal.idx]
@@ -672,25 +674,11 @@ local function startHandoff(t)
     UCS.handoff = h
 end
 
--- Axes whose stick this seat's pilot moved during the hand-over: the control left the goal (the
--- crew member's position, which the injected input + trim keep steady) by more than 0.15.
--- Field test 2026-12-03 (MH-6J): input made right after taking the controls, before the trim was
--- captured, became the new trim.
-local HANDOFF_SNAP = 0.25     -- s after the change of controls in which a jump of the stick is DCS, not a hand
-local HANDOFF_HAND = 0.08     -- stick off the goal by more than this (axis units) after that = the pilot's hand
-local HANDOFF_MAX  = 2.0      -- s, longest the input is held after the trim is set
-
-local function handoffMoved(h, cockpit, limit)
-    local moved = {}
-    if not cockpit then return moved end
-    for axis, a in pairs(h.axes) do
-        if a.f and not a.user and not a.ramp then
-            local v = readArg(cockpit, a.f.arg)
-            if v and math.abs(toAxis(a.f, v) - a.goal) > limit then moved[axis] = true end
-        end
-    end
-    return moved
-end
+-- 0.1.15: back to the 0.1.10 hand-over (field test 2026-12-05: cancelling it when the stick moved, and
+-- re-injecting DCS snaps, felt worse than the original issue). Kept from later versions: the UH-60L
+-- release + set, no writes to an axis already back at centre, and a quick release when the trim never
+-- shows in the stick (UH-60L "Central Position Mode"), instead of holding the input for 5 s.
+local HANDOFF_MAX = 5.0       -- s, longest the input is held after the trim is set
 
 -- End of a trim release the way the mod's own binding ends it (MH-6J: release end; UH-60L: the button
 -- sends "release" when pressed and "set" when let go)
@@ -699,54 +687,10 @@ local function trimReleaseEnd(tr)
     elseif tr.set then pcall(LoSetCommand, tr.set, 1) end
 end
 
--- The pilot moved the stick before the trim was captured: no trim from that hand. Trim back to
--- centre, the axes the pilot moved are left to the stick, the others go smoothly back to centre.
-local function cancelHandoff(h, t, moved, released)
-    local tr = UCS.trim
-    if released and tr.release then trimReleaseEnd(tr) end
-    pcall(LoSetCommand, tr.reset, 1)
-    local names, ramp = {}, false
-    for axis, a in pairs(h.axes) do
-        if moved[axis] then
-            table.insert(names, axis)
-            a.user = true
-        elseif not a.user then
-            a.ramp, a.rampAt, a.rampTime, ramp = a.value, t, 0.3, true
-        end
-    end
-    table.sort(names)
-    log("Trim hand-over cancelled, stick moved (" .. table.concat(names, ", ") .. ")")
-    send("DIAG|Trim hand-over cancelled: you moved the stick (" .. table.concat(names, ", ") ..
-        ") before the trim was set - trim left at centre")
-    if ramp then
-        h.stage, h.due, h.started, h.cancelled = 4, t, t, true
-    else
-        UCS.handoff = nil
-    end
-end
-
 local function runHandoff(t)
     local h = UCS.handoff
-    if not h then return end
+    if not h or t < h.due then return end
     local tr = UCS.trim
-    if h.stage < 4 then
-        -- every frame until the trim is set: DCS can snap an axis to this seat's physical joystick at the
-        -- moment the controls change (field test 2026-12-04, UH-60L: roll 0.87 -> 0.00 within 20 ms).
-        -- Right after the change such a jump is put back; after that, any move is the pilot's hand and
-        -- the axis is theirs at once (field test 2026-12-05: holding the stick for seconds felt locked).
-        local snap = t - h.t0 < HANDOFF_SNAP
-        local moved = handoffMoved(h, GetDevice(0), snap and 0.15 or HANDOFF_HAND)
-        if next(moved) then
-            if not snap then cancelHandoff(h, t, moved, h.stage == 2); return end
-            for axis, _ in pairs(moved) do
-                local a = h.axes[axis]
-                pcall(LoSetCommand, a.cmd, a.value * a.sign)
-            end
-            if t >= h.due then h.due = t + 0.05 end   -- never set the trim on a snapped frame
-            return
-        end
-    end
-    if t < h.due then return end
     if h.stage == 1 then
         if tr.release then pcall(LoSetCommand, tr.release, 1) else pcall(LoSetCommand, tr.set, 1) end
         h.stage, h.due = 2, t + 0.15
@@ -756,15 +700,14 @@ local function runHandoff(t)
         h.stage, h.due, h.started = 4, t, t
     else
         -- the mod fades the new trim in: lower the input by exactly what the trim already holds, so
-        -- input + trim stays on the goal; done when the input is back to centre. Never longer than
-        -- HANDOFF_MAX, and released within 0.7 s when the trim does not show in the stick at all.
+        -- input + trim stays on the goal; done when the input is back to centre
         local cockpit = GetDevice(0)
         local done = true
         local since = t - h.started
         for axis, a in pairs(h.axes) do
-            if a.user or a.fin then
-                -- the pilot flies this axis with the stick, or its input is back at centre: never write
-                -- to it again (an axis done early must not hold the stick while the others finish)
+            if a.fin then
+                -- input back at centre: never write to it again (an axis done early must not hold the
+                -- stick while the others finish)
             elseif a.ramp then
                 local want = a.ramp * math.max(0, 1 - (t - (a.rampAt or h.started)) / (a.rampTime or 1.0))
                 if math.abs(want) < 0.01 then want = 0 end
@@ -775,48 +718,33 @@ local function runHandoff(t)
                 local v = readArg(cockpit, a.f.arg)
                 if v then
                     local trimNow = toAxis(a.f, v) - a.value
-                    -- the trim only goes from centre to the goal: anything outside that is the pilot's hand
-                    local lo, hi = math.min(0, a.goal) - HANDOFF_HAND, math.max(0, a.goal) + HANDOFF_HAND
-                    if trimNow < lo or trimNow > hi then
-                        a.user = true
-                        h.moved = h.moved or {}
-                        table.insert(h.moved, axis)
+                    if math.abs(trimNow) >= 0.25 * math.abs(a.goal) then a.seen = true end
+                    if not a.seen and since > 0.4 and math.abs(a.goal) > 0.02 then
+                        -- no trim in the stick (UH-60L "Central Position Mode", AFCS trim off...):
+                        -- give the axis back quickly instead of holding it
+                        a.ramp, a.rampAt, a.rampTime = a.value, t, 0.3
+                        h.unseen = h.unseen or {}
+                        table.insert(h.unseen, axis)
+                        done = false
                     else
-                        if math.abs(trimNow) >= 0.25 * math.abs(a.goal) then a.seen = true end
-                        if not a.seen and since > 0.4 and math.abs(a.goal) > 0.02 then
-                            -- no trim in the stick (UH-60L "Central Position Mode", AFCS trim off...):
-                            -- give the axis back quickly instead of holding it
-                            a.ramp, a.rampAt, a.rampTime = a.value, t, 0.3
-                            h.unseen = h.unseen or {}
-                            table.insert(h.unseen, axis)
-                            done = false
-                        else
-                            local want = a.goal - trimNow
-                            if want > 1 then want = 1 elseif want < -1 then want = -1 end
-                            -- never move away from centre: the input only goes down towards 0 (past it = 0)
-                            if want ~= 0 and (want > 0) ~= (a.value > 0) then want = 0
-                            elseif math.abs(want) > math.abs(a.value) then want = a.value * 0.9 end
-                            if math.abs(want) < 0.01 or since > HANDOFF_MAX then want = 0 end
-                            a.value = want
-                            pcall(LoSetCommand, a.cmd, want * a.sign)
-                            if want ~= 0 then done = false else a.fin = true end
-                        end
+                        local want = a.goal - trimNow
+                        if want > 1 then want = 1 elseif want < -1 then want = -1 end
+                        -- never move away from centre: the input only goes down towards 0 (past it = 0)
+                        if want ~= 0 and (want > 0) ~= (a.value > 0) then want = 0
+                        elseif math.abs(want) > math.abs(a.value) then want = a.value * 0.9 end
+                        if math.abs(want) < 0.01 or since > HANDOFF_MAX then want = 0 end
+                        a.value = want
+                        pcall(LoSetCommand, a.cmd, want * a.sign)
+                        if want ~= 0 then done = false else a.fin = true end
                     end
                 end
             end
         end
-        if done and h.cancelled then
-            UCS.handoff = nil
-        elseif done then
+        if done then
             local names = {}
             for axis, _ in pairs(h.axes) do table.insert(names, axis) end
             table.sort(names)
             UCS.handoff = nil
-            if h.moved then
-                table.sort(h.moved)
-                send("DIAG|Trim hand-over: you moved the stick (" .. table.concat(h.moved, ", ") ..
-                    ") while it finished - that axis is yours")
-            end
             if h.unseen then
                 table.sort(h.unseen)
                 send("DIAG|Trim hand-over: the trim did not show in the stick (" .. table.concat(h.unseen, ", ") ..
@@ -1446,6 +1374,12 @@ local function knobFrame(t)
                 if k.values then n = (k.target - v) % k.wrap end   -- a toggle only goes forward
                 if n == 0 or t - (k.targetAt or t) > 5 then
                     k.target, k.sent = nil, v        -- reached (or given up): not a change of this seat
+                elseif k.set then
+                    -- the state itself, then wait for the mod to publish it
+                    if t >= (k.nextPress or 0) then
+                        k.nextPress = t + 0.4
+                        pcall(LoSetCommand, k.cmd, k.target)
+                    end
                 elseif k.values then
                     -- one press, then wait for the mod script to publish the new word
                     if t >= (k.nextPress or 0) then

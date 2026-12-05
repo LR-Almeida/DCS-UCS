@@ -604,12 +604,12 @@ public sealed class SyncEngine : IDisposable
         var ext = profile.External ?? new List<ExternalGroup>();
         _bridge.SendToExport("EXTDEF|" + string.Join("|", ext.Select(g => $"{string.Join(",", g.Args)}:{string.Join(",", g.Commands)}:" +
             string.Join("/", (g.Prefer ?? new Dictionary<int, List<int>>()).Select(kv => $"{kv.Key}>{string.Join(",", kv.Value)}")))));
-        // KNOBDEF|<arg>:<dev>:<cmd>:<param>:<step>:<wrap>[:<word>/<word>...];...  relative knobs and text
-        // toggles synced by value (empty = none)
+        // KNOBDEF|<arg>:<dev>:<cmd>:<param>:<step>:<wrap>[:<word>/<word>... | :=];...  relative knobs, text
+        // toggles and states set by value ("="), synced by value (empty = none)
         static string D(double d) => d.ToString("0.####", CultureInfo.InvariantCulture);
         _bridge.SendToExport("KNOBDEF|" + string.Join(";", (profile.Knobs ?? new List<KnobControl>())
             .Select(k => $"{k.Arg}:{k.DeviceId}:{k.CommandId}:{k.Param}:{D(k.Step)}:{D(k.Wrap)}" +
-                (k.Values is { Count: > 0 } ? ":" + string.Join("/", k.Values) : ""))));
+                (k.Values is { Count: > 0 } ? ":" + string.Join("/", k.Values) : k.Set ? ":=" : ""))));
         var t = profile.Trim;
         _bridge.SendToExport(t is { CanHandOver: true }
             ? $"TRIM|{t.Release}|{t.ReleaseEnd}|{t.Set}|{t.Reset}"
