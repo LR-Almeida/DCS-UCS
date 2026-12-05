@@ -57,6 +57,59 @@ public static partial class KnobParser
         return knobs;
     }
 
+    /// <summary>First fake argument number of a text toggle (no draw argument of its own).</summary>
+    public const int ToggleArgBase = 90000;
+
+    /// <summary>
+    /// Text toggles (0.1.14): a key command that flips a script variable between two words, published as a
+    /// cockpit parameter, e.g. AH-6J / MH-6J Gunner/gunner.lua
+    ///     if command == Keys.toggle_burst_length then if burst_mode == 'SHORT' then burst_mode = 'LONG' else burst_mode = 'SHORT' end
+    ///     ...  burst_text:set(burst_mode)       with  burst_text = get_param_handle("BURST_TEXT")
+    /// Each PC runs its own copy of the script and no draw argument shows the state (field test 2026-12-05:
+    /// the gunner burst length was not synced). Synced like a knob whose value is the word.
+    /// </summary>
+    public static List<KnobControl> ParseToggles(string scriptsDir, List<string>? warnings = null)
+    {
+        var toggles = new List<KnobControl>();
+        if (!Directory.Exists(scriptsDir)) return toggles;
+        Dictionary<string, int>? cmds = null;
+        foreach (var f in Directory.EnumerateFiles(scriptsDir, "*.lua", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            string text;
+            try { text = File.ReadAllText(f); } catch { continue; }
+            if (!text.Contains("SetCommand", StringComparison.Ordinal) || !text.Contains("get_param_handle", StringComparison.Ordinal)) continue;
+            text = Regex.Replace(text, @"--.*$", "", RegexOptions.Multiline);
+            foreach (Match m in ToggleRegex().Matches(text))
+            {
+                var key = m.Groups[1].Value;
+                var v = m.Groups[2].Value;
+                string a = m.Groups[3].Value, b = m.Groups[4].Value, back = m.Groups[5].Value;
+                if (a == b || back != a) continue;   // only a plain two-word flip
+                cmds ??= AxisCommandParser.EvaluateCommandDefs(scriptsDir, warnings);
+                if (!cmds.TryGetValue(key, out var id) || id <= 0) continue;
+                var set = SetRegex().Matches(text).FirstOrDefault(x => x.Groups[2].Value == v);
+                if (set == null) continue;
+                var p = Regex.Match(text, @"(?<![\w\.])" + Regex.Escape(set.Groups[1].Value) + @"\s*=\s*get_param_handle\s*\(\s*""([^""]+)""\s*\)");
+                if (!p.Success || toggles.Any(t => t.Param == p.Groups[1].Value)) continue;
+                toggles.Add(new KnobControl
+                {
+                    Arg = ToggleArgBase + toggles.Count + 1,
+                    DeviceId = 0,
+                    CommandId = id,
+                    Param = p.Groups[1].Value,
+                    Step = 1,
+                    Wrap = 2,
+                    Values = [a, b],
+                });
+            }
+        }
+        return toggles;
+    }
+
+    // command == Keys.X then if v == 'A' then v = 'B' else v = 'A' end
+    [GeneratedRegex(@"command\s*==\s*(Keys\.\w+)\s+then\s+if\s+([A-Za-z_]\w*)\s*==\s*['""](\w+)['""]\s+then\s+\2\s*=\s*['""](\w+)['""]\s+else\s+\2\s*=\s*['""](\w+)['""]\s+end")]
+    private static partial Regex ToggleRegex();
+
     internal static KnobControl? FromScript(string text, string cmdName, ClickableElement e)
     {
         // "command == device_commands.X then <var> = <expression using var and sign(value)>"

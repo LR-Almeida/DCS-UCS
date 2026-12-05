@@ -25,8 +25,9 @@ public sealed class AircraftProfile
     /// <summary>3 = trim commands (<see cref="Trim"/>); 4 = axis commands from the mod's bindings;
     /// 5 = external states (<see cref="External"/>); 6 = external states with per-arg commands;
     /// 7 = cargo doors no longer excluded; 8 = door gunner ROE (AH-6J / MH-6J);
-    /// 9 = relative knobs synced by value (<see cref="Knobs"/>), no longer as switches.</summary>
-    public const int CurrentSchema = 9;
+    /// 9 = relative knobs synced by value (<see cref="Knobs"/>), no longer as switches;
+    /// 10 = text toggles in <see cref="Knobs"/> (AH-6J / MH-6J gunner burst length).</summary>
+    public const int CurrentSchema = 10;
     /// <summary>Flight-control animation args (stick, pedals, collective...), mirrored from whoever flies.</summary>
     public List<FlightArg>? Flight { get; set; }
     /// <summary>The mod's cyclic trim commands (null when the mod declares none).</summary>
@@ -129,6 +130,12 @@ public sealed class KnobControl
     public double Step { get; set; } = 1;
     /// <summary>Values wrap around at this period (360 for a compass heading), 0 = no wrap.</summary>
     public double Wrap { get; set; }
+    /// <summary>
+    /// Text toggle (0.1.14): the parameter holds one of these words and each press of <see cref="CommandId"/>
+    /// (a key command, <see cref="DeviceId"/> 0) moves to the next one. <see cref="Arg"/> is then a number
+    /// of its own (90001...), not a draw argument. Null for a knob.
+    /// </summary>
+    public List<string>? Values { get; set; }
 }
 
 public sealed class ExternalGroup

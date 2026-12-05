@@ -17,6 +17,23 @@
 Windows 10/11 x64. No .NET install needed (self-contained). The executables are not code-signed yet, so
 Windows SmartScreen may warn on first run.
 
+## What's new in 0.1.14-alpha
+
+- **Fix: controls felt locked for a few moments after taking them.** During the trim hand-over UCS kept
+  injecting the crew member's stick position until it saw the trim in the stick; when the trim never showed
+  (UH-60L) it held the stick for 5 s. Now any move of your stick after the first 0.25 s gives you that axis at
+  once, a trim that does not show within 0.4 s releases the input in 0.3 s, and the input is never held for
+  more than 2 s.
+- **Fix: UH-60L trim not handed over.** The mod's trim button sends "release" when pressed and "set" when let
+  go; UCS sent only "set". Both are sent now. With the UH-60L option "Cyclic Trim Type: None" there is no
+  hand-over.
+- **Fix: MH-6J / OH-6A door gunner burst length not synced.** It is a text the gunner script keeps (SHORT /
+  LONG), not an animation: such toggles are now found by the profile generator and synced. Profiles are
+  regenerated once (schema 10).
+- **Fix: mod hook values from the previous flight reused** (doors / gunners / ROE in the next aircraft, seat
+  that owns the aircraft). Only values the hook is still writing are used, and never in the owner seat.
+- **Everyone in the crew should update to 0.1.14.** Restart DCS after updating.
+
 ## What's new in 0.1.13-alpha
 
 - **New: mod hook (on by default) - no more flickering doors / door gunners in the copilot seat.** In multicrew,

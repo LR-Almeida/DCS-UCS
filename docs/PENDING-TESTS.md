@@ -283,3 +283,40 @@ Client log / diag CSVs in `G:\Jogos\DCS\Logs\UCS` (03:16 and 03:27 sessions, Chi
       UH-60L doors and MH-6J gunners / ROE from the copilot seat, no flicker; dcs.log free of errors from
       those scripts; turning the option off restores the files. Possible issue: servers with file integrity
       checks for mods
+
+## Fourth field test (2026-12-05, 0.1.13 with Pedro) and fixes after it
+
+Logs in `test-logs/2026-12-05-Pedro` (both Client logs and dcs.logs), diag CSVs in `G:\Jogos\DCS\Logs\UCS`
+(01:44 UH-60L, 01:51 MH-6J, 01:59 UH-60L DAP, 02:12 MH-6J).
+
+- [x] Mod hook: no more flicker of doors / gunners in the copilot seat (user, both aircraft)
+- [x] MH-6J ROE synced
+- [ ] FAILED, fixed after 0.1.13: MH-6J gunner burst length not synced. It is no draw argument: the gunner
+      script flips a variable SHORT <-> LONG on Keys.toggle_burst_length and publishes it as the text
+      parameter BURST_TEXT. Now (schema 10) such "text toggles" are found by the profile generator
+      (command == Keys.X then if v == 'A' then v = 'B' else v = 'A' end + param:set(v)) and synced like the
+      knobs (KNOBDEF 7th field = words; fake arg 90001+; one key press every 0.4 s until the words match;
+      "-" = no gunners loaded, ignored). Found in MH-6J and OH-6A (command 10142 / 10052). Offline (burst.lua,
+      words with and without quotes in list_cockpit_params): OK in both directions, 3 quick presses, both at
+      once; a seat without gunners cannot follow (the mod ignores the key there) and catches up within 5 s
+- [ ] FAILED, fixed after 0.1.13: controls "locked for a few moments" when taking them (worse than the old trim
+      bug). The CSV (01:47:03, UH-60L) shows pitch held at the crew member's -0.139 for 5.3 s: the trim never
+      showed in the stick, so the compensation kept injecting the input until its 5 s limit and overwrote the
+      pilot's stick every frame (a held deflection is not resent by DCS). Now: only the first 0.25 s after the
+      change put a jump back (DCS snap); after that a stick 0.08 off the goal (or a "trim" outside centre..goal)
+      is the pilot's hand and the axis is released at once; a trim not seen in the stick 0.4 s after it is set
+      -> input ramped out in 0.3 s (DIAG "the trim did not show in the stick"); compensation never longer than
+      2 s; an axis back at centre is never written again. Also fixed: the compensation slowed down to 10 % per
+      frame when it reached 0 exactly (0.7 s instead of 1 frame)
+- [ ] FAILED, fixed after 0.1.13: UH-60L trim not handed over. Its binding sends trimRelease (4025) when the
+      button is pressed and trimSet (4026) when it is let go; UCS sent only trimSet. Now release, then set
+      0.15 s later. "Cyclic Trim Type" None (CYCLIC_TRIM_TYPE 0) = no hand-over. The user's option is "Central
+      Position Mode" (3): offline model (trim held, input ignored until centred) ends with the right trim via
+      the "trim not seen" ramp. sim2.lua: fade / instant / central / none, hands at 0.4-0.6 s, snaps: all OK.
+      To test: take the controls in the UH-60L with each Cyclic Trim Type (Instant, Fade, Central); the
+      aircraft should keep the attitude the crew member was flying with, and the stick must never feel held
+- [ ] FAILED, fixed after 0.1.13: mod hook values left over from the previous flight. Cockpit parameters outlive
+      the aircraft: in the next flight (01:59 DAP, 02:12 MH-6J, owner seat) the Export read the old UCS_W<arg>
+      as this seat's state. Now the hook also writes a counter UCS_WT<arg> and the Export takes a value only
+      while that counter moves, and never in the seat that owns the aircraft. doors2.lua with STALE=1: 11/11
+      (0.1.13: 6 checks FAIL)

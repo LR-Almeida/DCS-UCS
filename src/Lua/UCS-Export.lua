@@ -50,7 +50,7 @@
 -- =============================================================================
 
 local UCS = {
-    version       = "0.1.13-alpha",
+    version       = "0.1.14-alpha",
     host          = "127.0.0.1",
     sendPort      = 5051,
     listenPort    = 5052,
@@ -108,6 +108,7 @@ UCS.cal          = {}        -- axis -> { idx = candidate in use, ok = calibrate
 UCS.fcmdsText    = ""
 UCS.diag         = nil
 UCS.hookW        = {}        -- mod hook: this seat's own value of args the network draws (UCS_W<arg>)
+UCS.hookSeen     = {}        -- mod hook write counters { n =, at = } (UCS_WT<arg>): live values only
 UCS.knobs        = {}        -- relative knobs synced by value { arg=, dev=, cmd=, param=, step=, wrap= }
 UCS.knobByArg    = {}
 UCS.knobText     = nil
@@ -204,7 +205,7 @@ local function goStandby(reason)
     UCS.ignoreUntil = {}
     UCS.readyAt, UCS.readyMT, UCS.warm, UCS.pendingSet, UCS.snapAt = nil, nil, false, {}, nil
     for _, k in ipairs(UCS.knobs or {}) do k.sent, k.target, k.fullText = nil, nil, nil end
-    UCS.hookW, UCS.nextHookRead = {}, nil
+    UCS.hookW, UCS.hookSeen, UCS.nextHookRead = {}, {}, nil
     resetFlightState()
 end
 
@@ -452,6 +453,11 @@ local function handleMessage(msg)
                 local f = split(entry, ":")
                 local k = { arg = tonumber(f[1]), dev = tonumber(f[2]), cmd = tonumber(f[3]), param = f[4],
                             step = tonumber(f[5]) or 1, wrap = tonumber(f[6]) or 0 }
+                if f[7] and f[7] ~= "" then
+                    -- text toggle: the parameter holds one of these words, one key press = next word
+                    k.values = split(f[7], "/")
+                    k.wrap, k.step = #k.values, 1
+                end
                 if k.arg and k.dev and k.cmd and k.param and k.param ~= "" and k.step > 0 then
                     table.insert(UCS.knobs, k)
                     UCS.knobByArg[k.arg] = k
@@ -623,7 +629,9 @@ end
 local function trimSupported()
     if not UCS.trim then return false end
     local method = cockpitParam("TRIMMING_METHOD")
-    return method == nil or method == 0
+    if method ~= nil and method ~= 0 then return false end
+    -- UH-60L option "Cyclic Trim Type": 0 = None (no trim to hand over)
+    return cockpitParam("CYCLIC_TRIM_TYPE") ~= 0
 end
 
 -- Axes the trim holds (yaw only when the mod's pedal trim is on)
@@ -637,7 +645,7 @@ local function startHandoff(t)
     if not trimSupported() then return end
     -- every trimmed axis must be calibrated, or so close to centre that its direction does not matter
     -- the trim is set 0.1 s later: a snap of the axes to this seat's joystick happens first and is undone
-    local h = { stage = 1, due = t + 0.1, axes = {} }
+    local h = { stage = 1, due = t + 0.1, axes = {}, t0 = t }
     for _, axis in ipairs(trimAxes()) do
         local cal, cands, inj = UCS.cal[axis], UCS.fcmds[axis], UCS.injected[axis]
         local c = cands and cal and cands[cal.idx]
@@ -668,31 +676,42 @@ end
 -- crew member's position, which the injected input + trim keep steady) by more than 0.15.
 -- Field test 2026-12-03 (MH-6J): input made right after taking the controls, before the trim was
 -- captured, became the new trim.
-local function handoffMoved(h, cockpit)
+local HANDOFF_SNAP = 0.25     -- s after the change of controls in which a jump of the stick is DCS, not a hand
+local HANDOFF_HAND = 0.08     -- stick off the goal by more than this (axis units) after that = the pilot's hand
+local HANDOFF_MAX  = 2.0      -- s, longest the input is held after the trim is set
+
+local function handoffMoved(h, cockpit, limit)
     local moved = {}
     if not cockpit then return moved end
     for axis, a in pairs(h.axes) do
-        if a.f and not a.user then
+        if a.f and not a.user and not a.ramp then
             local v = readArg(cockpit, a.f.arg)
-            if v and math.abs(toAxis(a.f, v) - a.goal) > 0.15 then moved[axis] = true end
+            if v and math.abs(toAxis(a.f, v) - a.goal) > limit then moved[axis] = true end
         end
     end
     return moved
+end
+
+-- End of a trim release the way the mod's own binding ends it (MH-6J: release end; UH-60L: the button
+-- sends "release" when pressed and "set" when let go)
+local function trimReleaseEnd(tr)
+    if tr.releaseEnd then pcall(LoSetCommand, tr.releaseEnd, 1)
+    elseif tr.set then pcall(LoSetCommand, tr.set, 1) end
 end
 
 -- The pilot moved the stick before the trim was captured: no trim from that hand. Trim back to
 -- centre, the axes the pilot moved are left to the stick, the others go smoothly back to centre.
 local function cancelHandoff(h, t, moved, released)
     local tr = UCS.trim
-    if released and tr.release and tr.releaseEnd then pcall(LoSetCommand, tr.releaseEnd, 1) end
+    if released and tr.release then trimReleaseEnd(tr) end
     pcall(LoSetCommand, tr.reset, 1)
     local names, ramp = {}, false
     for axis, a in pairs(h.axes) do
         if moved[axis] then
             table.insert(names, axis)
             a.user = true
-        else
-            a.ramp, ramp = a.value, true
+        elseif not a.user then
+            a.ramp, a.rampAt, a.rampTime, ramp = a.value, t, 0.3, true
         end
     end
     table.sort(names)
@@ -712,18 +731,13 @@ local function runHandoff(t)
     local tr = UCS.trim
     if h.stage < 4 then
         -- every frame until the trim is set: DCS can snap an axis to this seat's physical joystick at the
-        -- moment the controls change (field test 2026-12-04, UH-60L: roll 0.87 -> 0.00 within 20 ms, no
-        -- hand moves that fast). Put the crew member's input back and wait; only a stick that keeps
-        -- leaving the goal frame after frame is a hand.
-        local moved = handoffMoved(h, GetDevice(0))
-        local hand = {}
-        for axis, _ in pairs(moved) do
-            local a = h.axes[axis]
-            a.off = (a.off or 0) + 1
-            if a.off >= 6 then hand[axis] = true end
-        end
-        if next(hand) then cancelHandoff(h, t, hand, h.stage == 2); return end
+        -- moment the controls change (field test 2026-12-04, UH-60L: roll 0.87 -> 0.00 within 20 ms).
+        -- Right after the change such a jump is put back; after that, any move is the pilot's hand and
+        -- the axis is theirs at once (field test 2026-12-05: holding the stick for seconds felt locked).
+        local snap = t - h.t0 < HANDOFF_SNAP
+        local moved = handoffMoved(h, GetDevice(0), snap and 0.15 or HANDOFF_HAND)
         if next(moved) then
+            if not snap then cancelHandoff(h, t, moved, h.stage == 2); return end
             for axis, _ in pairs(moved) do
                 local a = h.axes[axis]
                 pcall(LoSetCommand, a.cmd, a.value * a.sign)
@@ -734,51 +748,60 @@ local function runHandoff(t)
     end
     if t < h.due then return end
     if h.stage == 1 then
-        if tr.release and tr.releaseEnd then pcall(LoSetCommand, tr.release, 1) else pcall(LoSetCommand, tr.set, 1) end
+        if tr.release then pcall(LoSetCommand, tr.release, 1) else pcall(LoSetCommand, tr.set, 1) end
         h.stage, h.due = 2, t + 0.15
     elseif h.stage == 2 then
-        if tr.release and tr.releaseEnd then pcall(LoSetCommand, tr.releaseEnd, 1) end
+        if tr.release then trimReleaseEnd(tr) end
         -- compensation starts on this very frame: the mod begins fading the trim in right away
         h.stage, h.due, h.started = 4, t, t
     else
         -- the mod fades the new trim in: lower the input by exactly what the trim already holds, so
-        -- input + trim stays on the goal; done when the input is back to centre (max 5 s)
+        -- input + trim stays on the goal; done when the input is back to centre. Never longer than
+        -- HANDOFF_MAX, and released within 0.7 s when the trim does not show in the stick at all.
         local cockpit = GetDevice(0)
         local done = true
+        local since = t - h.started
         for axis, a in pairs(h.axes) do
-            if a.user then
-                -- the pilot flies this axis with the stick: stop writing to it
+            if a.user or a.fin then
+                -- the pilot flies this axis with the stick, or its input is back at centre: never write
+                -- to it again (an axis done early must not hold the stick while the others finish)
             elseif a.ramp then
-                local want = a.ramp * math.max(0, 1 - (t - h.started) / 1.0)
+                local want = a.ramp * math.max(0, 1 - (t - (a.rampAt or h.started)) / (a.rampTime or 1.0))
                 if math.abs(want) < 0.01 then want = 0 end
                 a.value = want
                 pcall(LoSetCommand, a.cmd, want * a.sign)
-                if want ~= 0 then done = false end
+                if want ~= 0 then done = false else a.fin = true end
             elseif a.f and cockpit then
                 local v = readArg(cockpit, a.f.arg)
-                if v and math.abs(toAxis(a.f, v) - a.goal) > 0.15 then
-                    -- the trim is already captured (from the crew member's position); the pilot now
-                    -- moves this stick: it is theirs, compensating would fight their hand. A single
-                    -- snapped frame is not a hand: put the input back and look again.
-                    a.off4 = (a.off4 or 0) + 1
-                    if a.off4 >= 6 then
+                if v then
+                    local trimNow = toAxis(a.f, v) - a.value
+                    -- the trim only goes from centre to the goal: anything outside that is the pilot's hand
+                    local lo, hi = math.min(0, a.goal) - HANDOFF_HAND, math.max(0, a.goal) + HANDOFF_HAND
+                    if trimNow < lo or trimNow > hi then
                         a.user = true
                         h.moved = h.moved or {}
                         table.insert(h.moved, axis)
                     else
-                        pcall(LoSetCommand, a.cmd, a.value * a.sign)
-                        done = false
+                        if math.abs(trimNow) >= 0.25 * math.abs(a.goal) then a.seen = true end
+                        if not a.seen and since > 0.4 and math.abs(a.goal) > 0.02 then
+                            -- no trim in the stick (UH-60L "Central Position Mode", AFCS trim off...):
+                            -- give the axis back quickly instead of holding it
+                            a.ramp, a.rampAt, a.rampTime = a.value, t, 0.3
+                            h.unseen = h.unseen or {}
+                            table.insert(h.unseen, axis)
+                            done = false
+                        else
+                            local want = a.goal - trimNow
+                            if want > 1 then want = 1 elseif want < -1 then want = -1 end
+                            -- never move away from centre: the input only goes down towards 0 (past it = 0)
+                            if want ~= 0 and (want > 0) ~= (a.value > 0) then want = 0
+                            elseif math.abs(want) > math.abs(a.value) then want = a.value * 0.9 end
+                            if math.abs(want) < 0.01 or since > HANDOFF_MAX then want = 0 end
+                            a.value = want
+                            pcall(LoSetCommand, a.cmd, want * a.sign)
+                            if want ~= 0 then done = false else a.fin = true end
+                        end
                     end
-                elseif v then
-                    local trimNow = toAxis(a.f, v) - a.value
-                    local want = a.goal - trimNow
-                    if want > 1 then want = 1 elseif want < -1 then want = -1 end
-                    -- never move away from centre: the input only goes down towards 0
-                    if math.abs(want) > math.abs(a.value) or (want > 0) ~= (a.value > 0) then want = a.value * 0.9 end
-                    if math.abs(want) < 0.01 or t - h.started > 5 then want = 0 end
-                    a.value = want
-                    pcall(LoSetCommand, a.cmd, want * a.sign)
-                    if want ~= 0 then done = false end
                 end
             end
         end
@@ -792,7 +815,12 @@ local function runHandoff(t)
             if h.moved then
                 table.sort(h.moved)
                 send("DIAG|Trim hand-over: you moved the stick (" .. table.concat(h.moved, ", ") ..
-                    ") while it finished - the trim was already set, that axis is yours")
+                    ") while it finished - that axis is yours")
+            end
+            if h.unseen then
+                table.sort(h.unseen)
+                send("DIAG|Trim hand-over: the trim did not show in the stick (" .. table.concat(h.unseen, ", ") ..
+                    "), input released - check the mod's trim option (UH-60L: Cyclic Trim Type) and the AFCS TRIM switch")
             end
             log("Trim handed over (" .. table.concat(names, ", ") .. ")")
             send("DIAG|Trim handed over: your trim now holds the stick position the crew member was flying with (" ..
@@ -1015,12 +1043,31 @@ local function hookFrame(t)
     if t < (UCS.nextHookRead or 0) then return end
     UCS.nextHookRead = t + 0.05
     local w = {}
-    if type(list_cockpit_params) == "function" then
+    -- the seat that owns the aircraft draws its own state: never take a hook value there
+    local owner
+    if UCS.seat ~= nil then owner = UCS.seat == 0 else owner = UCS.hookSeat == nil or UCS.hookSeat <= 1 end
+    if not owner and type(list_cockpit_params) == "function" then
         local ok, list = pcall(list_cockpit_params)
         if ok and type(list) == "string" then
+            -- cockpit parameters outlive the aircraft (field test 2026-12-05: the values of the previous
+            -- flight came back in the next one, in the owner seat): a value counts only while the hook
+            -- keeps writing it, seen by its write counter UCS_WT<arg> moving
+            local seen = UCS.hookSeen
+            for a, n in string.gmatch(list, "%f[%w_]UCS_WT(%d+):%s*([%-%d%.eE]+)") do
+                local arg, cnt = tonumber(a), tonumber(n)
+                if arg and cnt then
+                    local s = seen[arg]
+                    if not s then
+                        seen[arg] = { n = cnt, at = nil }      -- first look: may be left over, not live yet
+                    elseif s.n ~= cnt then
+                        s.n, s.at = cnt, t
+                    end
+                end
+            end
             for a, v in string.gmatch(list, "%f[%w_]UCS_W(%d+):%s*([%-%d%.eE]+)") do
                 local arg, val = tonumber(a), tonumber(v)
-                if arg and val then w[arg] = val end
+                local s = arg and seen[arg]
+                if val and s and s.at and t - s.at < 1 then w[arg] = val end
             end
         end
     end
@@ -1361,6 +1408,20 @@ local function knobDiff(k, from, to)
     return d
 end
 
+-- Value of a knob, or index (0...) of a text toggle's word; nil when the parameter is missing or holds
+-- another word (MH-6J burst "-": no gunners loaded, nothing to sync)
+local function knobRead(k, list)
+    if k.values then
+        local word = string.match(list, "%f[%w_]" .. k.param .. ':%s*"?([%w_%-%.]*)')
+        if not word then return nil end
+        for i, w in ipairs(k.values) do
+            if w == word then return i - 1 end
+        end
+        return nil
+    end
+    return tonumber(string.match(list, "%f[%w_]" .. k.param .. ":%s*(%-?[%d%.]+)"))
+end
+
 local function knobFrame(t)
     if #UCS.knobs == 0 or not UCS.warm or t < (UCS.nextKnob or 0) then return end
     UCS.nextKnob = t + 0.1
@@ -1371,7 +1432,7 @@ local function knobFrame(t)
     local full = t >= (UCS.nextKnobFull or 0)
     if full then UCS.nextKnobFull = t + 5 end
     for _, k in ipairs(UCS.knobs) do
-        local v = tonumber(string.match(list, "%f[%w_]" .. k.param .. ":%s*(%-?[%d%.]+)"))
+        local v = knobRead(k, list)
         if v then
             if k.target and extOwner() and t - (k.ownAt or -100) < 1.5 then
                 -- both seats turned it at once: the seat that owns the aircraft keeps its value
@@ -1382,8 +1443,15 @@ local function knobFrame(t)
             if k.target then
                 local n = knobDiff(k, v, k.target) / k.step
                 n = n >= 0 and math.floor(n + 0.5) or -math.floor(-n + 0.5)
+                if k.values then n = (k.target - v) % k.wrap end   -- a toggle only goes forward
                 if n == 0 or t - (k.targetAt or t) > 5 then
                     k.target, k.sent = nil, v        -- reached (or given up): not a change of this seat
+                elseif k.values then
+                    -- one press, then wait for the mod script to publish the new word
+                    if t >= (k.nextPress or 0) then
+                        k.nextPress = t + 0.4
+                        pcall(LoSetCommand, k.cmd, 1)
+                    end
                 else
                     local dev = GetDevice(k.dev)
                     local s = n > 0 and 1 or -1

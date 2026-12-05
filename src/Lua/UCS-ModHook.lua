@@ -1,4 +1,4 @@
--- DCS-UCS mod hook (0.1.13). Loaded by one line that UCS-Client appends to a mod's cockpit scripts
+-- DCS-UCS mod hook (0.1.13, write counters 0.1.14). Loaded by one line that UCS-Client appends to a mod's cockpit scripts
 -- (marked "-- UCS hook"; turning the "Mod hook" option off removes it). Runs inside the mod's own
 -- cockpit script, never anywhere else, and does nothing in the seat that owns the aircraft.
 --
@@ -45,10 +45,19 @@ set_aircraft_draw_argument_value = function(a, value, ...)
         wanted[a] = value
         local h = handles[a]
         if not h then
-            h = paramHandle("UCS_W" .. a)
+            h = { v = paramHandle("UCS_W" .. a), n = paramHandle("UCS_WT" .. a), count = 0 }
+            if h.n then
+                local ok, last = pcall(h.n.get, h.n)
+                h.count = ok and tonumber(last) or 0
+            end
             handles[a] = h
         end
-        if h then pcall(h.set, h, value) end
+        if not h.v or not h.n then return end
+        -- value, then the write counter: parameters outlive the aircraft, a counter that moves tells
+        -- UCS-Export.lua this value is live (not left over from a previous flight)
+        pcall(h.v.set, h.v, value)
+        h.count = (h.count + 1) % 1000000
+        pcall(h.n.set, h.n, h.count)
         return
     end
     written[a] = value
