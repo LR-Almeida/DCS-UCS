@@ -27,8 +27,9 @@ public sealed class AircraftProfile
     /// 7 = cargo doors no longer excluded; 8 = door gunner ROE (AH-6J / MH-6J);
     /// 9 = relative knobs synced by value (<see cref="Knobs"/>), no longer as switches;
     /// 10 = text toggles in <see cref="Knobs"/> (AH-6J / MH-6J gunner burst length);
-    /// 11 = states set by value in <see cref="Knobs"/> (UH-60L AI gunner ROE).</summary>
-    public const int CurrentSchema = 11;
+    /// 11 = states set by value in <see cref="Knobs"/> (UH-60L AI gunner ROE);
+    /// 12 = one-way actions in <see cref="Knobs"/> (MH-6J deploy gunners / troops).</summary>
+    public const int CurrentSchema = 12;
     /// <summary>Flight-control animation args (stick, pedals, collective...), mirrored from whoever flies.</summary>
     public List<FlightArg>? Flight { get; set; }
     /// <summary>The mod's cyclic trim commands (null when the mod declares none).</summary>
@@ -142,6 +143,12 @@ public sealed class KnobControl
     /// the parameter's value itself. <see cref="Arg"/> is a number of its own (91001...).
     /// </summary>
     public bool Set { get; set; }
+    /// <summary>
+    /// One-way action (0.1.16, MH-6J "Deploy Gunner"): <see cref="Param"/> is "@&lt;draw arg&gt;", the external
+    /// argument the mod sets from what is on board, and <see cref="CommandId"/> (a key command) is pressed only
+    /// to bring it to this value (it cannot be undone). <see cref="Arg"/> is a number of its own (92001...).
+    /// </summary>
+    public double? OneWayTo { get; set; }
 }
 
 public sealed class ExternalGroup

@@ -17,6 +17,15 @@
 Windows 10/11 x64. No .NET install needed (self-contained). The executables are not code-signed yet, so
 Windows SmartScreen may warn on first run.
 
+## What's new in 0.1.16-alpha
+
+- **MH-6J: "Deploy Gunner" (dropping the troops / gunners on the benches) is synced.** Each PC runs its own copy
+  of the mod's weapon script, so the key pressed in one seat left the troops on board in the other one (and
+  its gunners kept shooting there). Now when the troops leave the aircraft in one seat, the other seat presses
+  the same key once. It only goes that way: loading troops again is never "synced" by a key press. The profile
+  generator finds the key and the "on board" animation in the mod; profiles are regenerated once (schema 12).
+- **Everyone in the crew should update to 0.1.16.** Restart DCS after updating.
+
 ## What's new in 0.1.15-alpha
 
 - **Trim hand-over back to how it worked in 0.1.10.** The changes made since then (cancel the hand-over when the

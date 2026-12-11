@@ -343,3 +343,21 @@ Logs: test-logs/2026-12-05-Pedro2 (MH-6J, then UH-60L; user's PC owner seat, Ped
       roe.lua offline: both directions, quick toggles, both at once OK. To test: toggle the ROE (key or "ROE -
       FIRE/HOLD") from each seat; the AI GUNNER ROE window shows the same word in both seats. Unknown: whether
       the EFM of the seat that does not own the aircraft publishes GUNNER_ROE and takes the command
+
+## After 0.1.15: MH-6J "Deploy Gunner" (0.1.16)
+
+- [ ] MH-6J troops / door gunners dropped from either seat leave the aircraft in both seats. The mod's
+      Systems/Weapons.lua handles Keys.drop_gunner (MH-6J only) with emergency_jettison of stations 9-12 and sets
+      draw arg 605 from what is still on board (0 = aboard, 1 = gone). Each PC runs its own copy, so before 0.1.16
+      the key pressed in one seat did nothing in the other. New ProfileGen scan (KnobParser.ParseDeploys, schema 12):
+      a key named drop/deploy/dismount... + gunner/troop/pax... whose block calls emergency_jettison, and a single
+      "if <...board...> then set_aircraft_draw_argument_value(N, a) else (N, b) end" in the same script -> knob with
+      Param "@N" and OneWayTo = b (KNOBDEF 7th field ">b", fake arg 92001+). Export reads arg N (mod hook value
+      UCS_W<N> in the non-owner seat) and, when the crew member's value is b and this seat's is not, presses the
+      key every 1 s (5 s limit); never the other way. Found in MH-6J/AH-6J (command 10241, arg 605); AH-6J has no
+      gunner stations, so arg 605 stays 1 there. deploy.lua offline (two seats, real Export): both directions,
+      rearm, both already dropped, one-way OK.
+      To test: MH-6J with the door gunners loaded, press "Deploy Gunner" in the copilot seat, then (after rearming)
+      in the pilot seat; the gunners must leave in both seats, log "One-way action: key command 10241 pressed".
+      Unknown: whether a jettison in the seat that does not own the aircraft is seen by the owner's DCS at all
+      (if the copilot's own press does not change arg 605 there, nothing is sent: then only the pilot can drop)

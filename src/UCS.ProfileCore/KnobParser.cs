@@ -172,6 +172,72 @@ public static partial class KnobParser
         return result;
     }
 
+    public const int DeployArgBase = 92000;
+
+    // a key that puts people out of the aircraft: drop_gunner, deploy_troops, dismount_pax...
+    [GeneratedRegex(@"(drop|deploy|dismount|disembark|unload)_?(the_)?(gunner|troop|pax|passenger|soldier)|(gunner|troop|pax|passenger|soldier)s?_?(drop|deploy|dismount|disembark|unload|out)",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex DeployKeyRegex();
+
+    // if gunner_on_board then set_aircraft_draw_argument_value(605, 0.0) else set_aircraft_draw_argument_value(605, 1.0) end
+    [GeneratedRegex(@"if\s+([A-Za-z_]\w*)\s+then\s+set_aircraft_draw_argument_value\s*\(\s*(\d+)\s*,\s*([\d\.]+)\s*\)\s+else\s+set_aircraft_draw_argument_value\s*\(\s*\2\s*,\s*([\d\.]+)\s*\)\s+end")]
+    private static partial Regex OnBoardArgRegex();
+
+    /// <summary>
+    /// One-way actions (0.1.16): a key that drops the people on board, e.g. MH-6J Systems/Weapons.lua
+    ///     if command == Keys.drop_gunner then ... WeaponSystem:emergency_jettison(9-1) ... (stations 9-12)
+    /// and the external argument the same script sets from what is still on board:
+    ///     if gunner_on_board then set_aircraft_draw_argument_value(605, 0.0) else ...(605, 1.0) end
+    /// Each PC runs its own copy of the script, so the key pressed in one seat left the gunners in the other
+    /// one. The argument is synced towards "dropped" only: the other seat presses the same key once.
+    /// </summary>
+    public static List<KnobControl> ParseDeploys(string scriptsDir, List<string>? warnings = null)
+    {
+        var result = new List<KnobControl>();
+        if (!Directory.Exists(scriptsDir)) return result;
+        Dictionary<string, int>? cmds = null;
+        foreach (var f in Directory.EnumerateFiles(scriptsDir, "*.lua", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            string text;
+            try { text = File.ReadAllText(f); } catch { continue; }
+            if (!text.Contains("emergency_jettison", StringComparison.Ordinal)) continue;
+            text = Regex.Replace(text, @"--.*$", "", RegexOptions.Multiline);
+
+            // keys whose own block jettisons stores
+            var tests = Regex.Matches(text, @"command\s*==\s*(Keys\.(\w+))").ToList();
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < tests.Count; i++)
+            {
+                if (!DeployKeyRegex().IsMatch(tests[i].Groups[2].Value)) continue;
+                var end = i + 1 < tests.Count ? tests[i + 1].Index : Math.Min(text.Length, tests[i].Index + 2000);
+                if (text[tests[i].Index..end].Contains("emergency_jettison", StringComparison.Ordinal)) keys.Add(tests[i].Groups[1].Value);
+            }
+            // the argument that tells whether anyone is still on board
+            var boards = OnBoardArgRegex().Matches(text)
+                .Where(m => Regex.IsMatch(m.Groups[1].Value, "board|loaded", RegexOptions.IgnoreCase)).ToList();
+            if (keys.Count != 1 || boards.Select(m => m.Groups[2].Value).Distinct().Count() != 1) continue;   // never guess
+            var b = boards[0];
+            if (!double.TryParse(b.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var aboard) ||
+                !double.TryParse(b.Groups[4].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var gone) ||
+                Math.Abs(aboard - gone) < 0.5) continue;
+            cmds ??= AxisCommandParser.EvaluateCommandDefs(scriptsDir, warnings);
+            if (!cmds.TryGetValue(keys.First(), out var id) || id <= 0) continue;
+            var param = "@" + b.Groups[2].Value;
+            if (result.Any(r => r.Param == param)) continue;
+            result.Add(new KnobControl
+            {
+                Arg = DeployArgBase + result.Count + 1,
+                DeviceId = 0,
+                CommandId = id,
+                Param = param,
+                Step = 1,
+                Wrap = 0,
+                OneWayTo = gone,
+            });
+        }
+        return result;
+    }
+
     // "gunnersROE" / "GUNNER_ROE" -> "gunner roe" (lower case, singular)
     private static string Words(string name)
     {

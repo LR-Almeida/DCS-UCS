@@ -50,7 +50,7 @@
 -- =============================================================================
 
 local UCS = {
-    version       = "0.1.15-alpha",
+    version       = "0.1.16-alpha",
     host          = "127.0.0.1",
     sendPort      = 5051,
     listenPort    = 5052,
@@ -453,9 +453,16 @@ local function handleMessage(msg)
                 local f = split(entry, ":")
                 local k = { arg = tonumber(f[1]), dev = tonumber(f[2]), cmd = tonumber(f[3]), param = f[4],
                             step = tonumber(f[5]) or 1, wrap = tonumber(f[6]) or 0 }
+                local drawArg = string.match(k.param or "", "^@(%d+)$")
+                if drawArg then k.drawArg = tonumber(drawArg) end
                 if f[7] == "=" then
                     -- state set by value (UH-60L AI gunner ROE): the command is sent with the value itself
                     k.set = true
+                elseif f[7] and string.sub(f[7], 1, 1) == ">" then
+                    -- one-way action (MH-6J deploy gunners): the key only brings the draw argument to this
+                    -- value, it cannot be undone
+                    k.oneWay = tonumber(string.sub(f[7], 2))
+                    if not k.oneWay or not k.drawArg then k.param = nil end
                 elseif f[7] and f[7] ~= "" then
                     -- text toggle: the parameter holds one of these words, one key press = next word
                     k.values = split(f[7], "/")
@@ -1339,6 +1346,13 @@ end
 -- Value of a knob, or index (0...) of a text toggle's word; nil when the parameter is missing or holds
 -- another word (MH-6J burst "-": no gunners loaded, nothing to sync)
 local function knobRead(k, list)
+    if k.drawArg then
+        -- this seat's own value (mod hook), else the drawn one; an on/off state
+        local v = extRead(k.drawArg)
+        if not v then return nil end
+        return v >= 0.5 and 1 or 0
+    end
+    if not list then return nil end
     if k.values then
         local word = string.match(list, "%f[%w_]" .. k.param .. ':%s*"?([%w_%-%.]*)')
         if not word then return nil end
@@ -1353,9 +1367,11 @@ end
 local function knobFrame(t)
     if #UCS.knobs == 0 or not UCS.warm or t < (UCS.nextKnob or 0) then return end
     UCS.nextKnob = t + 0.1
-    if type(list_cockpit_params) ~= "function" then return end
-    local ok, list = pcall(list_cockpit_params)
-    if not ok or type(list) ~= "string" then return end
+    local list
+    if type(list_cockpit_params) == "function" then
+        local ok, l = pcall(list_cockpit_params)
+        if ok and type(l) == "string" then list = l end
+    end
     local out = {}
     local full = t >= (UCS.nextKnobFull or 0)
     if full then UCS.nextKnobFull = t + 5 end
@@ -1368,7 +1384,20 @@ local function knobFrame(t)
                 k.sent, k.ownAt = v, t
                 table.insert(out, "k" .. k.arg .. "=" .. string.format("%.3f", v))
             end
-            if k.target then
+            if k.target and k.oneWay then
+                -- one-way action: press the key only while the crew member did it and this seat has not.
+                -- The other way (gunners loaded again) is never pressed: the key cannot undo it.
+                if v == k.oneWay or k.target ~= k.oneWay or t - (k.targetAt or t) > 5 then
+                    k.target, k.sent, k.told = nil, v, nil
+                elseif t >= (k.nextPress or 0) then
+                    k.nextPress = t + 1.0
+                    pcall(LoSetCommand, k.cmd, 1)
+                    if not k.told then
+                        k.told = true
+                        send("DIAG|One-way action: key command " .. k.cmd .. " pressed (arg " .. k.drawArg .. " changed by the crew)")
+                    end
+                end
+            elseif k.target then
                 local n = knobDiff(k, v, k.target) / k.step
                 n = n >= 0 and math.floor(n + 0.5) or -math.floor(-n + 0.5)
                 if k.values then n = (k.target - v) % k.wrap end   -- a toggle only goes forward
