@@ -616,6 +616,7 @@ public sealed class SyncEngine : IDisposable
         //          <kHz>/<count>/<up>/<down>/<cursor>/<device>/<clamp>,...:<preset up>/<preset count>:
         //          <cursor param>/<cursor key>/<key value>/<first>/<count>:
         //          <toggle param>/<min kHz>/<key>/<key value>/<line param>/<line key>/<line value>/<line pos>/<line first>/<line count>;...
+        //          :<keypad device>/<0>,...,<9>/<freq>/<clr>/<ent>/<length>
         //          radios synced by display (empty = none)
         _bridge.SendToExport("RADIODEF|" + string.Join(";", (profile.Radios ?? new List<RadioDisplay>())
             .Where(r => r.Params.Count > 0 && r.Params.Count == r.ParamKhz.Count)
@@ -623,7 +624,8 @@ public sealed class SyncEngine : IDisposable
                 string.Join(",", r.Params.Select((p, i) => p + "*" + D(r.ParamKhz[i]))) + $":{r.BaseKhz}:" +
                 string.Join(",", r.Digits.Select(d => $"{d.Khz}/{d.Count}/{d.Up}/{d.Down}/{d.Cursor}/{d.Device}/{(d.Clamp ? 1 : 0)}")) + $":{r.PresetUp}/{r.PresetCount}:" +
                 (string.IsNullOrEmpty(r.CursorParam) ? "" : $"{r.CursorParam}/{r.CursorKey}/{r.CursorValue}/{r.CursorFirst}/{r.CursorCount}") + ":" +
-                (r.Toggle is not { } g ? "" : $"{g.Param}/{g.MinKhz}/{g.Key}/{g.KeyValue}/{g.LineParam}/{g.LineKey}/{g.LineValue}/{g.LinePos}/{g.LineFirst}/{g.LineCount}"))));
+                (r.Toggle is not { } g ? "" : $"{g.Param}/{g.MinKhz}/{g.Key}/{g.KeyValue}/{g.LineParam}/{g.LineKey}/{g.LineValue}/{g.LinePos}/{g.LineFirst}/{g.LineCount}") + ":" +
+                (r.Keypad is not { } p ? "" : $"{p.Device}/{string.Join(",", p.Digits)}/{p.Freq}/{p.Clear}/{p.Enter}/{p.Length}"))));
         var t = profile.Trim;
         _bridge.SendToExport(t is { CanHandOver: true }
             ? $"TRIM|{t.Release}|{t.ReleaseEnd}|{t.Set}|{t.Reset}"

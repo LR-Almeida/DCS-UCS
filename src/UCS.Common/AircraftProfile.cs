@@ -225,6 +225,22 @@ public sealed class RadioDisplay
     /// <summary>A two-way choice kept only by the script that applies from a manual frequency up (ARC-210 AM/FM
     /// at 255 MHz and above). Null = none.</summary>
     public RadioToggle? Toggle { get; set; }
+    /// <summary>Radios whose manual frequency is typed on a keypad (UH-60L AN/ARC-201): no digits, the other
+    /// seat types it. Null = none.</summary>
+    public RadioKeypad? Keypad { get; set; }
+}
+
+public sealed class RadioKeypad
+{
+    /// <summary>Device of the keypad commands (sent with value 1).</summary>
+    public int Device { get; set; }
+    /// <summary>Commands of the keys 0..9.</summary>
+    public List<int> Digits { get; set; } = new();
+    /// <summary>Keys that open the entry, clear it and store it, and how many digits a frequency has (in kHz).</summary>
+    public int Freq { get; set; }
+    public int Clear { get; set; }
+    public int Enter { get; set; }
+    public int Length { get; set; }
 }
 
 public sealed class RadioToggle

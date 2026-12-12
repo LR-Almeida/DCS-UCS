@@ -32,8 +32,10 @@ Windows SmartScreen may warn on first run.
   add or subtract, so the frequency was kept only by the script (a crew member joining saw the mod's default).
   Channel, guard and AM/FM were already synced by their switches. The AH-6J uses the same radios as the MH-6J
   and gets the same fixes; the OH-6A radios were already synced.
-- Not covered: the UH-60L AN/ARC-201 (FM) frequencies typed on its keypad. They would need the radio switched to
-  LOAD and the frequency typed in the other seat; the keypad buttons are still replayed in the other seat as before.
+- **UH-60L (and DAP): the AN/ARC-201 FM1 / FM2 "MAN" frequency is synced.** It is typed on the radio's keypad
+  and kept only by the script; now the seat that differs types it itself (FREQ, CLR, digits, ENT), also fixing
+  a key press lost while the crew types. Not covered: presets 1-6 / CUE edited in LD (they come from the mission
+  and are the same in both seats unless edited), frequency hopping, offsets and scan.
 - **Everyone in the crew should update to 0.1.17.** Restart DCS after updating.
 
 ## What's new in 0.1.16-alpha

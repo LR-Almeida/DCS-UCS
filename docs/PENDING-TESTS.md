@@ -403,3 +403,14 @@ Logs: test-logs/2026-12-11-Pedro (MH-6J; user's PC owner seat, Pedro seat 2). Pe
       t45.lua offline: late joiner, changes both ways, preset and back OK.
       To test: one seat on a manual frequency, the other joins -> same; change digits from each seat. Watch for:
       GetDevice(3):SetCommand from the Export really reaching the COMM1 script in DCS.
+- [ ] UH-60L / DAP AN/ARC-201 FM1 / FM2 MAN frequency (Comms/ARC201/device/ARC201_FM1.lua, _FM2.lua): typed on
+      the keypad (keypadInput "0".."9"/"FREQ"/"CLR"/"ENT"), stored in presets[presetMode] by loadSC, tuned via
+      setFrequency -> ARC201FMxparam (Hz). RadioParser.FromKeypad (signatures above; manual = the presetMode in
+      the FREQ -> "loadSC" branch, 0; preset selector arg 600 / 700, round(value*100)). Only MAN: with function
+      SQ ON / OFF typing needs no knob. Export: radio value = preset * 1e6 + kHz (0 Hz = radio off, not sent);
+      the differing seat waits 1.5 s (the crew's key presses are replayed by the switch sync), then presses
+      FREQ, CLR, the 5 digits, ENT on the device (GetDevice(2 / 9):SetCommand(cmd, 1)), 2 s between tries.
+      Other presets are left alone (mission values). arc201.lua offline runs the REAL mod script in both seats:
+      late joiner, live typing with replayed keys, a lost key press, preset 3 untouched, radio off OK.
+      To test: pilot types a MAN frequency before the copilot joins -> copilot's display shows it; type live
+      from each seat. Not covered: presets 1-6 / CUE edited in LD, FH, offsets, scan.

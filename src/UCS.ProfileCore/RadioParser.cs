@@ -46,7 +46,7 @@ public static partial class RadioParser
             if (!text.Contains("set_frequency", StringComparison.Ordinal) || !text.Contains("SetCommand", StringComparison.Ordinal)) continue;
             text = Regex.Replace(text, @"--.*$", "", RegexOptions.Multiline);
             cmds ??= AxisCommandParser.EvaluateCommandDefs(scriptsDir, warnings);
-            var r = FromScript(text, cmds, elements, switches) ?? FromAdditive(text, cmds, elements, switches);
+            var r = FromScript(text, cmds, elements, switches) ?? FromAdditive(text, cmds, elements, switches) ?? FromKeypad(text, cmds, elements);
             if (r == null) continue;
             r.Arg = ArgBase + radios.Count + 1;
             radios.Add(r);
@@ -283,6 +283,58 @@ public static partial class RadioParser
             };
         }
         return null;
+    }
+
+    /// <summary>
+    /// A manual frequency typed on a keypad (UH-60L Comms/ARC201/device/ARC201_FM1.lua, _FM2.lua):
+    ///     elseif command == device_commands.fm1Btn1 then keypadInput("1") ... keypadInput("FREQ") "CLR" "ENT"
+    ///     elseif (pwrMode == 5 or ((pwrMode == 2 or pwrMode == 3) and presetMode == 0)) and ... and key == "FREQ" then
+    ///         if displayMode ~= "loadSC" then ...
+    ///     elseif canEnterData and string.len(displayString) == 5 and key == "ENT" then ...
+    ///         presets[presetMode] = tonumber(displayString * 1e-3)
+    ///     elseif command == device_commands.fm1PresetSelector then presetMode = round(value * 100)
+    ///     function setFrequency(newFrequency) radioDevice:set_frequency(newFrequency) FM1paramFreq:set(newFrequency) ...
+    /// Only the manual preset (MAN), typed without turning any knob: the other presets come from the mission and
+    /// are edited only with the function knob on LD.
+    /// </summary>
+    internal static RadioDisplay? FromKeypad(string text, Dictionary<string, int> cmds, IReadOnlyList<ClickableElement> elements)
+    {
+        int Id(string n) => cmds.TryGetValue(n, out var id) ? id : 0;
+        var keys = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (Match m in Regex.Matches(text, @"command\s*==\s*(device_commands\.\w+)\s+then\s+\w+\s*\(\s*""(\w+)""\s*\)"))
+            if (Id(m.Groups[1].Value) > 0) keys.TryAdd(m.Groups[2].Value, Id(m.Groups[1].Value));
+        var need = Enumerable.Range(0, 10).Select(i => i.ToString(CultureInfo.InvariantCulture)).Concat(new[] { "FREQ", "CLR", "ENT" });
+        if (need.Any(k => !keys.ContainsKey(k))) return null;
+        var store = Regex.Match(text, @"(\w+)\s*\[\s*(\w+)\s*\]\s*=\s*tonumber\s*\(\s*(\w+)\s*\*\s*1e-3\s*\)");
+        var len = Regex.Match(text, @"len\s*\(\s*\w+\s*\)\s*==\s*(\d+)\s+and\s+key\s*==\s*""ENT""");
+        if (!store.Success || !len.Success) return null;
+        var pv = Regex.Escape(store.Groups[2].Value);
+        var man = Regex.Match(text, pv + @"\s*==\s*(\d+)\s*\)\s*\)[^\n]*key\s*==\s*""FREQ""\s+then\s+if\s+\w+\s*~=\s*""loadSC""");
+        var sel = Regex.Match(text, @"command\s*==\s*(device_commands\.\w+)\s+then\s+" + pv + @"\s*=\s*round\s*\(\s*value\s*\*\s*([\d\.]+)\s*\)");
+        var setFn = Regex.Match(text, @"function\s+\w+\s*\(\s*(\w+)\s*\)\s+\w+\s*:\s*set_frequency\s*\(\s*\1\s*\)\s+(\w+)\s*:\s*set\s*\(\s*\1\s*\)");
+        if (!man.Success || !sel.Success || !setFn.Success) return null;
+        var handle = Regex.Match(text, @"local\s+" + Regex.Escape(setFn.Groups[2].Value) + @"\s*=\s*get_param_handle\s*\(\s*""(\w+)""\s*\)");
+        var modeEl = elements.FirstOrDefault(e => e.CommandId == Id(sel.Groups[1].Value));
+        var keyEl = elements.FirstOrDefault(e => e.CommandId == keys["ENT"]);
+        var steps = Num(sel.Groups[2].Value);
+        if (!handle.Success || modeEl == null || keyEl == null || steps <= 0) return null;
+        return new RadioDisplay
+        {
+            ModeArg = modeEl.ArgId,
+            ModeStep = 1.0 / steps,
+            ManualMode = int.Parse(man.Groups[1].Value, CultureInfo.InvariantCulture),
+            Params = new List<string> { handle.Groups[1].Value },
+            ParamKhz = new List<double> { 0.001 },   // Hz
+            Keypad = new RadioKeypad
+            {
+                Device = keyEl.DeviceId,
+                Digits = Enumerable.Range(0, 10).Select(i => keys[i.ToString(CultureInfo.InvariantCulture)]).ToList(),
+                Freq = keys["FREQ"],
+                Clear = keys["CLR"],
+                Enter = keys["ENT"],
+                Length = int.Parse(len.Groups[1].Value, CultureInfo.InvariantCulture),
+            },
+        };
     }
 
     /// <summary>The cockpit parameter a script variable is shown in: "local H = get_param_handle("P") ... H:set(var)".</summary>

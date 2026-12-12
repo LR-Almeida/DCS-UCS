@@ -145,6 +145,7 @@ Console.WriteLine("Radios (by display):     " + (result.Profile.Radios == null ?
                       $" digits {string.Join(",", r.Digits.Select(d => $"{d.Khz}kHz x{d.Count} {d.Up}/{d.Down}" + (d.Cursor > 0 ? $"@{d.Cursor}" : "") + (d.Device > 0 ? $" dev {d.Device}" : "") + (d.Clamp ? " clamp" : "")))}" +
                       (r.PresetUp > 0 ? $" presets {r.PresetCount} key {r.PresetUp}" : "") +
                       (string.IsNullOrEmpty(r.CursorParam) ? "" : $" cursor {r.CursorParam} key {r.CursorKey}({r.CursorValue}) {r.CursorFirst}..{r.CursorFirst + r.CursorCount - 1}") +
+                      (r.Keypad is not { } p ? "" : $" keypad dev {p.Device} keys {string.Join(",", p.Digits)} freq {p.Freq} clr {p.Clear} ent {p.Enter} length {p.Length}") +
                       (r.Toggle is not { } g ? "" : $" toggle {g.Param} from {g.MinKhz}kHz key {g.Key}({g.KeyValue}) at {g.LineParam}={g.LinePos} line key {g.LineKey}({g.LineValue}) {g.LineFirst}..{g.LineFirst + g.LineCount - 1}")))));
 var trim = result.Profile.Trim;
 Console.WriteLine($"Trim commands:           " + (trim == null ? "none" :

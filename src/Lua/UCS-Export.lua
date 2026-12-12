@@ -515,6 +515,14 @@ local function handleMessage(msg)
                                  lineParam = g[5], lineKey = tonumber(g[6]), lineValue = tonumber(g[7]) or 1,
                                  linePos = tonumber(g[8]) or 0, lineFirst = tonumber(g[9]) or 0, lineCount = tonumber(g[10]) }
                 end
+                -- a manual frequency typed on a keypad (UH-60L ARC-201)
+                local kp = split(f[12] or "", "/")
+                local kd = split(kp[2] or "", ",")
+                if tonumber(kp[1]) and #kd == 10 and tonumber(kp[3]) and tonumber(kp[4]) and tonumber(kp[5]) and tonumber(kp[6]) then
+                    r.keypad = { dev = tonumber(kp[1]), digits = {}, freq = tonumber(kp[3]), clr = tonumber(kp[4]),
+                                 ent = tonumber(kp[5]), len = tonumber(kp[6]) }
+                    for i = 1, 10 do r.keypad.digits[i] = tonumber(kd[i]) end
+                end
                 r.maxTries = r.cursorParam and (2 * #r.digits + 2) or 3
                 if r.toggle then r.maxTries = r.maxTries + 2 end
                 if r.arg and r.modeArg and r.modeStep and r.modeStep > 0 and #r.params > 0 then
@@ -1518,6 +1526,7 @@ local function radioRead(r, list, cockpit)
     end
     local mode = math.floor(m / r.modeStep + 0.1)
     khz = math.floor(khz + 0.5)
+    if r.keypad and khz <= 0 then return nil end   -- radio off (ARC-201 tunes 0): nothing to send or reach
     local tg = 0
     if r.toggle and mode == r.manual and khz >= r.toggle.minKhz then
         local p = radioParam(list, r.toggle.param)
@@ -1571,7 +1580,7 @@ local function radioFrame(t)
         if r.target and not r.targetAt then r.targetAt = t end
         if v then
             local mode, tmode = radioMode(v), r.target and radioMode(r.target)
-            if r.target and (v == r.target or t - r.targetAt > 8 or (r.tries or 0) > r.maxTries) then
+            if r.target and (v == r.target or t - r.targetAt > (r.keypad and 12 or 8) or (r.tries or 0) > r.maxTries) then
                 if v ~= r.target then
                     send("DIAG|Radio " .. r.params[1] .. ": could not reach the crew's frequency (" ..
                         string.format("%.3f", (r.target % 1000000) / 1000) .. ", here " .. string.format("%.3f", (v % 1000000) / 1000) .. ")")
@@ -1582,7 +1591,25 @@ local function radioFrame(t)
                 if mode == tmode and mode ~= r.manual and mode ~= r.preset then
                     r.target, r.sent = nil, v          -- a mode this sync does not set (guard, T-45 channel): switches' job
                 elseif mode == tmode and t >= (r.next or 0) then
-                    if mode == r.manual and r.toggle and r.target % 1000000 == v % 1000000 then
+                    if mode == r.manual and r.keypad then
+                        -- type it: FREQ, CLR (the whole entry), the digits, ENT. Not before 1.5 s: the crew's own
+                        -- key presses are replayed here too (switch sync) and must not be mixed with these
+                        local kp = r.keypad
+                        local s = string.format("%0" .. kp.len .. "d", r.target % 1000000)
+                        local dev = GetDevice(kp.dev)
+                        if t - r.targetAt < 1.5 then
+                            -- wait
+                        elseif #s ~= kp.len or not dev then
+                            r.tries = 99
+                        else
+                            local function press(c) pcall(dev.SetCommand, dev, c, 1) end
+                            press(kp.freq); press(kp.clr)
+                            for i = 1, #s do press(kp.digits[tonumber(string.sub(s, i, i)) + 1]) end
+                            press(kp.ent)
+                            r.tries = (r.tries or 0) + 1
+                            r.next = t + 2
+                        end
+                    elseif mode == r.manual and r.toggle and r.target % 1000000 == v % 1000000 then
                         -- same frequency, other choice: line cursor to its line, then flip it
                         local tg = r.toggle
                         local cur = radioParam(list, tg.lineParam)
