@@ -112,7 +112,7 @@ UCS.hookSeen     = {}        -- mod hook write counters { n =, at = } (UCS_WT<ar
 UCS.knobs        = {}        -- relative knobs synced by value { arg=, dev=, cmd=, param=, step=, wrap= }
 UCS.knobByArg    = {}
 UCS.knobText     = nil
-UCS.radios       = {}        -- radios synced by their display (MH-6J ARC-182)
+UCS.radios       = {}        -- radios synced by their display (MH-6J ARC-182, ARC-210)
 UCS.radioByArg   = {}
 UCS.radioText    = nil
 
@@ -488,16 +488,28 @@ local function handleMessage(msg)
                 local f = split(entry, ":")
                 local r = { arg = tonumber(f[1]), modeArg = tonumber(f[2]), modeStep = tonumber(f[3]),
                             manual = tonumber(f[4]) or -1, preset = tonumber(f[5]) or -1,
-                            params = split(f[6] or "", ","), base = tonumber(f[7]) or 0, digits = {} }
+                            params = {}, weights = {}, base = tonumber(f[7]) or 0, digits = {} }
+                for _, p in ipairs(split(f[6] or "", ",")) do
+                    local name, w = string.match(p, "^([%w_]+)%*(%-?[%d%.]+)$")
+                    if name and tonumber(w) then table.insert(r.params, name); table.insert(r.weights, tonumber(w)) end
+                end
                 for _, d in ipairs(split(f[8] or "", ",")) do
                     local x = split(d, "/")
-                    local dg = { khz = tonumber(x[1]), count = tonumber(x[2]), up = tonumber(x[3]), down = tonumber(x[4]) }
+                    local dg = { khz = tonumber(x[1]), count = tonumber(x[2]), up = tonumber(x[3]), down = tonumber(x[4]),
+                                 cursor = tonumber(x[5]) or 0 }
                     if dg.khz and dg.khz > 0 and dg.count and dg.up and dg.down then table.insert(r.digits, dg) end
                 end
                 table.sort(r.digits, function(a, b) return a.khz > b.khz end)   -- largest first
                 local p = split(f[9] or "", "/")
                 r.presetUp, r.presetCount = tonumber(p[1]) or 0, tonumber(p[2]) or 0
-                if r.arg and r.modeArg and r.modeStep and r.modeStep > 0 and #r.params == 3 then
+                -- one knob for every digit, and a cursor that picks the digit (ARC-210)
+                local c = split(f[10] or "", "/")
+                if c[1] and c[1] ~= "" and tonumber(c[2]) and tonumber(c[5]) then
+                    r.cursorParam, r.cursorKey, r.cursorValue = c[1], tonumber(c[2]), tonumber(c[3]) or 1
+                    r.cursorFirst, r.cursorCount = tonumber(c[4]) or 1, tonumber(c[5])
+                end
+                r.maxTries = r.cursorParam and (2 * #r.digits + 2) or 3
+                if r.arg and r.modeArg and r.modeStep and r.modeStep > 0 and #r.params > 0 then
                     table.insert(UCS.radios, r)
                     UCS.radioByArg[r.arg] = r
                 end
@@ -515,7 +527,7 @@ local function handleMessage(msg)
             -- loads would otherwise be given up before the warm-up ends)
             if k and kval then k.target, k.targetAt = kval, UCS.warm and t or nil end
             local r = knob and UCS.radioByArg[tonumber(knob)]
-            if r and kval then r.target, r.targetAt, r.tries, r.presses = kval, UCS.warm and t or nil, 0, 0 end
+            if r and kval then r.target, r.targetAt, r.tries, r.presses, r.moves = kval, UCS.warm and t or nil, 0, 0, 0 end
             local arg, val = tonumber(kv[1]), tonumber(kv[2])
             if arg and val and UCS.ext.byArg[arg] then
                 -- the crew confirming a state this seat sent is not a change of theirs (field test
@@ -1476,22 +1488,26 @@ local function knobFrame(t)
 end
 
 -- -----------------------------------------------------------------------------
--- Radios synced by their display (0.1.17, MH-6J ARC-182): the manual digits and the preset live only in the
+-- Radios synced by their display (0.1.17, MH-6J ARC-182 and ARC-210): the manual digits and the preset live only in the
 -- mod script, set by spring-loaded switches and an endless knob (field test 2026-12-11: the copilot joined on
 -- another frequency). The value sent is mode * 1000000 + displayed kHz; the other seat, once in the same
 -- mode (the mode selector is a plain switch, synced as such), presses the mod's own up/down keys until its
 -- display shows the same frequency.
 -- -----------------------------------------------------------------------------
+local function radioParam(list, name)
+    return tonumber(string.match(list, "%f[%w_]" .. name .. ":%s*(%-?[%d%.]+)"))
+end
+
 local function radioRead(r, list, cockpit)
     local m = readArg(cockpit, r.modeArg)
     if not m then return nil end
-    local p = {}
-    for i = 1, 3 do
-        p[i] = tonumber(string.match(list, "%f[%w_]" .. r.params[i] .. ":%s*(%-?[%d%.]+)"))
-        if not p[i] then return nil end
+    local khz = 0
+    for i, name in ipairs(r.params) do
+        local p = radioParam(list, name)
+        if not p then return nil end
+        khz = khz + p * r.weights[i]
     end
-    local khz = math.floor(p[1] * 1000 + p[2] * 100 + p[3] + 0.5)
-    return math.floor(m / r.modeStep + 0.1) * 1000000 + khz
+    return math.floor(m / r.modeStep + 0.1) * 1000000 + math.floor(khz + 0.5)
 end
 
 -- manual frequency (kHz) -> index of each digit, largest first
@@ -1523,7 +1539,7 @@ local function radioFrame(t)
         if r.target and not r.targetAt then r.targetAt = t end
         if v then
             local mode, tmode = math.floor(v / 1000000), r.target and math.floor(r.target / 1000000)
-            if r.target and (v == r.target or t - r.targetAt > 8 or (r.tries or 0) > 3) then
+            if r.target and (v == r.target or t - r.targetAt > 8 or (r.tries or 0) > r.maxTries) then
                 if v ~= r.target then
                     send("DIAG|Radio " .. r.params[1] .. ": could not reach the crew's frequency (" ..
                         string.format("%.3f", (r.target % 1000000) / 1000) .. ", here " .. string.format("%.3f", (v % 1000000) / 1000) .. ")")
@@ -1534,16 +1550,41 @@ local function radioFrame(t)
                 if mode == tmode and t >= (r.next or 0) then
                     if mode == r.manual then
                         local want, have = radioDigits(r, r.target % 1000000), radioDigits(r, v % 1000000)
-                        if want and have then
+                        if want and have and r.cursorParam then
+                            -- one digit at a time: move the cursor to it, then turn the knob
                             for i, d in ipairs(r.digits) do
-                                local n = (want[i] - have[i]) % d.count
-                                local cmd = d.up
-                                if n > d.count / 2 then n, cmd = d.count - n, d.down end
-                                for _ = 1, n do pcall(LoSetCommand, cmd, 1) end
+                                if want[i] ~= have[i] then
+                                    local cur = radioParam(list, r.cursorParam)
+                                    if cur and math.floor(cur + 0.5) == d.cursor then
+                                        local n = (want[i] - have[i]) % d.count
+                                        local cmd = d.up
+                                        if n > d.count / 2 then n, cmd = d.count - n, d.down end
+                                        for _ = 1, n do pcall(LoSetCommand, cmd, 1) end
+                                        r.tries = (r.tries or 0) + 1
+                                    else
+                                        local n = 1
+                                        if cur then n = (d.cursor - math.floor(cur + 0.5)) % r.cursorCount end
+                                        if n < 1 then n = 1 end
+                                        for _ = 1, n do pcall(LoSetCommand, r.cursorKey, r.cursorValue) end
+                                        r.moves = (r.moves or 0) + 1
+                                        if r.moves > 3 * #r.digits then r.tries = 99 end
+                                    end
+                                    break
+                                end
                             end
+                            r.next = t + 0.3
+                        else
+                            if want and have then
+                                for i, d in ipairs(r.digits) do
+                                    local n = (want[i] - have[i]) % d.count
+                                    local cmd = d.up
+                                    if n > d.count / 2 then n, cmd = d.count - n, d.down end
+                                    for _ = 1, n do pcall(LoSetCommand, cmd, 1) end
+                                end
+                            end
+                            r.tries = (r.tries or 0) + 1
+                            r.next = t + 0.5
                         end
-                        r.tries = (r.tries or 0) + 1
-                        r.next = t + 0.5
                     elseif mode == r.preset and r.presetUp > 0 then
                         -- the presets are only known by their frequency: next one until it matches
                         r.presses = (r.presses or 0) + 1

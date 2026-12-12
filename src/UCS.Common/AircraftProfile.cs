@@ -204,14 +204,24 @@ public sealed class RadioDisplay
     public int ManualMode { get; set; } = -1;
     /// <summary>Mode index where the display shows the selected preset (-1 = none).</summary>
     public int PresetMode { get; set; } = -1;
-    /// <summary>Cockpit parameters of the display: MHz, 100 kHz digit, kHz below 100.</summary>
+    /// <summary>Cockpit parameters of the display, and what one unit of each is worth in kHz
+    /// (ARC-182: MHz, 100 kHz digit, kHz below 100 = 1000, 100, 1; ARC-210: one parameter per digit).</summary>
     public List<string> Params { get; set; } = new();
+    public List<double> ParamKhz { get; set; } = new();
     /// <summary>Manual frequency in kHz = BaseKhz + sum(digit index * Khz).</summary>
     public int BaseKhz { get; set; }
     public List<RadioDigit> Digits { get; set; } = new();
     /// <summary>Key command that selects the next preset (0 = none), and how many presets there are.</summary>
     public int PresetUp { get; set; }
     public int PresetCount { get; set; }
+    /// <summary>Radios with one up/down for all digits and a cursor that picks the digit (ARC-210): the
+    /// cockpit parameter that shows the cursor, the key that moves it on (pressed with CursorValue), and its
+    /// positions (CursorFirst .. CursorFirst + CursorCount - 1). Empty = each digit has its own keys.</summary>
+    public string? CursorParam { get; set; }
+    public int CursorKey { get; set; }
+    public int CursorValue { get; set; } = 1;
+    public int CursorFirst { get; set; } = 1;
+    public int CursorCount { get; set; }
 }
 
 public sealed class RadioDigit
@@ -222,4 +232,6 @@ public sealed class RadioDigit
     /// <summary>Key commands one step up / down.</summary>
     public int Up { get; set; }
     public int Down { get; set; }
+    /// <summary>Cursor position that selects this digit (radios with a cursor only).</summary>
+    public int Cursor { get; set; }
 }

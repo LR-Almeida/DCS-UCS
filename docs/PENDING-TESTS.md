@@ -378,5 +378,15 @@ Logs: test-logs/2026-12-11-Pedro (MH-6J; user's PC owner seat, Pedro seat 2). Pe
       radio.lua offline (two seats, real Export, fake ARC-182): late joiner on preset 251.000, mode changes,
       manual digits both ways, preset from the copilot OK; deploy.lua still OK.
       To test: pilot on a preset and on a manual frequency, copilot joins -> same frequency on the display; change
-      digits / preset from each seat. ARC-210 (radio 3) not covered: its channel/frequency also live only in the
-      script (other display params), check whether it needs the same
+      digits / preset from each seat.
+- [ ] Same fix for MH-6J radio 3 (AN/ARC-210, Radios/ANARC210/anarc_210.lua): one endless knob (keys 10096/10097)
+      turns the digit under a cursor (ARC210_C, moved by Keys.arc210_channel_push 10098 with value 0, 1..4) or the
+      preset in preset mode. RadioParser now also reads one display param per digit (ANARC210_FREQ_0..5 from
+      "local mhz_100, ... = get_display_numbers_from_freq(frequency)"), a mode selector written as
+      math.floor(value * 6) (arg 654, step 1/6; manual 4, preset 3) and the cursor. The push button (arg 1000) is
+      removed from the switch sync. RADIODEF params are now "<param>*<kHz>"; the Export moves the cursor to the
+      first digit that differs, then turns the knob (0.3 s per step). radio2.lua offline (both radios): late
+      joiner, in-flight digits both ways, ARC-210 preset OK; radio.lua and deploy.lua still OK.
+      To test: as for the ARC-182, on radio 3. Watch for: LoSetCommand(10098, 0) really moving the cursor in DCS.
+      Not covered: ARC-210 AM/FM choice above 255 MHz (line cursor + ">" button, still replayed as buttons) and
+      the UH-60L AN/ARC-201 keypad frequencies (would need LOAD mode and typing in the other seat).
