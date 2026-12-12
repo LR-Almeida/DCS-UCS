@@ -28,8 +28,9 @@ public sealed class AircraftProfile
     /// 9 = relative knobs synced by value (<see cref="Knobs"/>), no longer as switches;
     /// 10 = text toggles in <see cref="Knobs"/> (AH-6J / MH-6J gunner burst length);
     /// 11 = states set by value in <see cref="Knobs"/> (UH-60L AI gunner ROE);
-    /// 12 = one-way actions in <see cref="Knobs"/> (MH-6J deploy gunners / troops).</summary>
-    public const int CurrentSchema = 12;
+    /// 12 = one-way actions in <see cref="Knobs"/> (MH-6J deploy gunners / troops);
+    /// 13 = radios synced by their display (<see cref="Radios"/>, MH-6J ARC-182), their switches left out.</summary>
+    public const int CurrentSchema = 13;
     /// <summary>Flight-control animation args (stick, pedals, collective...), mirrored from whoever flies.</summary>
     public List<FlightArg>? Flight { get; set; }
     /// <summary>The mod's cyclic trim commands (null when the mod declares none).</summary>
@@ -43,6 +44,8 @@ public sealed class AircraftProfile
     public List<ExternalGroup>? External { get; set; }
     /// <summary>Relative knobs synced by the value they set (UH-60L HSI heading / course).</summary>
     public List<KnobControl>? Knobs { get; set; }
+    /// <summary>Radios whose frequency only the mod script keeps, synced by what they display.</summary>
+    public List<RadioDisplay>? Radios { get; set; }
 
     public static readonly JsonSerializerOptions Json = new()
     {
@@ -183,4 +186,40 @@ public sealed class FlightArg
     /// <summary>Range of the argument value (gauge output), used to convert to a -1..1 input axis.</summary>
     public double Min { get; set; } = -1;
     public double Max { get; set; } = 1;
+}
+
+/// <summary>
+/// A radio whose frequency lives only in the mod script (0.1.17, MH-6J AN/ARC-182): the manual digits are set
+/// by spring-loaded up/down switches and the preset by an endless knob, so no switch position holds them. Synced
+/// by the frequency the radio displays: the other seat presses the mod's own up/down keys until it shows the same.
+/// </summary>
+public sealed class RadioDisplay
+{
+    /// <summary>A number of its own (93001...), not a draw argument.</summary>
+    public int Arg { get; set; }
+    /// <summary>Cockpit argument of the frequency mode selector, and the value of one step of it.</summary>
+    public int ModeArg { get; set; }
+    public double ModeStep { get; set; }
+    /// <summary>Mode index where the display shows the manual digits (-1 = none).</summary>
+    public int ManualMode { get; set; } = -1;
+    /// <summary>Mode index where the display shows the selected preset (-1 = none).</summary>
+    public int PresetMode { get; set; } = -1;
+    /// <summary>Cockpit parameters of the display: MHz, 100 kHz digit, kHz below 100.</summary>
+    public List<string> Params { get; set; } = new();
+    /// <summary>Manual frequency in kHz = BaseKhz + sum(digit index * Khz).</summary>
+    public int BaseKhz { get; set; }
+    public List<RadioDigit> Digits { get; set; } = new();
+    /// <summary>Key command that selects the next preset (0 = none), and how many presets there are.</summary>
+    public int PresetUp { get; set; }
+    public int PresetCount { get; set; }
+}
+
+public sealed class RadioDigit
+{
+    public int Khz { get; set; }
+    /// <summary>Positions before it wraps to 0.</summary>
+    public int Count { get; set; }
+    /// <summary>Key commands one step up / down.</summary>
+    public int Up { get; set; }
+    public int Down { get; set; }
 }

@@ -50,7 +50,7 @@
 -- =============================================================================
 
 local UCS = {
-    version       = "0.1.16-alpha",
+    version       = "0.1.17-alpha",
     host          = "127.0.0.1",
     sendPort      = 5051,
     listenPort    = 5052,
@@ -112,6 +112,9 @@ UCS.hookSeen     = {}        -- mod hook write counters { n =, at = } (UCS_WT<ar
 UCS.knobs        = {}        -- relative knobs synced by value { arg=, dev=, cmd=, param=, step=, wrap= }
 UCS.knobByArg    = {}
 UCS.knobText     = nil
+UCS.radios       = {}        -- radios synced by their display (MH-6J ARC-182)
+UCS.radioByArg   = {}
+UCS.radioText    = nil
 
 local dcsLog = log -- DCS global logging module (may be nil in old versions)
 local function log(msg)
@@ -205,6 +208,7 @@ local function goStandby(reason)
     UCS.ignoreUntil = {}
     UCS.readyAt, UCS.readyMT, UCS.warm, UCS.pendingSet, UCS.snapAt = nil, nil, false, {}, nil
     for _, k in ipairs(UCS.knobs or {}) do k.sent, k.target, k.fullText = nil, nil, nil end
+    for _, r in ipairs(UCS.radios or {}) do r.sent, r.target, r.fullText, r.next = nil, nil, nil, nil end
     UCS.hookW, UCS.hookSeen, UCS.nextHookRead = {}, {}, nil
     resetFlightState()
 end
@@ -475,6 +479,31 @@ local function handleMessage(msg)
             end
             log("Relative knobs: " .. #UCS.knobs)
         end
+    elseif kind == "RADIODEF" then
+        local text = parts[2] or ""
+        if text ~= UCS.radioText then
+            UCS.radioText = text
+            UCS.radios, UCS.radioByArg = {}, {}
+            for _, entry in ipairs(split(text, ";")) do
+                local f = split(entry, ":")
+                local r = { arg = tonumber(f[1]), modeArg = tonumber(f[2]), modeStep = tonumber(f[3]),
+                            manual = tonumber(f[4]) or -1, preset = tonumber(f[5]) or -1,
+                            params = split(f[6] or "", ","), base = tonumber(f[7]) or 0, digits = {} }
+                for _, d in ipairs(split(f[8] or "", ",")) do
+                    local x = split(d, "/")
+                    local dg = { khz = tonumber(x[1]), count = tonumber(x[2]), up = tonumber(x[3]), down = tonumber(x[4]) }
+                    if dg.khz and dg.khz > 0 and dg.count and dg.up and dg.down then table.insert(r.digits, dg) end
+                end
+                table.sort(r.digits, function(a, b) return a.khz > b.khz end)   -- largest first
+                local p = split(f[9] or "", "/")
+                r.presetUp, r.presetCount = tonumber(p[1]) or 0, tonumber(p[2]) or 0
+                if r.arg and r.modeArg and r.modeStep and r.modeStep > 0 and #r.params == 3 then
+                    table.insert(UCS.radios, r)
+                    UCS.radioByArg[r.arg] = r
+                end
+            end
+            log("Radios synced by display: " .. #UCS.radios)
+        end
     elseif kind == "EXTSET" then
         local t = wall()
         for _, e in ipairs(split(parts[2] or "", ";")) do
@@ -482,7 +511,11 @@ local function handleMessage(msg)
             local knob = string.match(kv[1] or "", "^k(%d+)$")
             local k = knob and UCS.knobByArg[tonumber(knob)]
             local kval = tonumber(kv[2])
-            if k and kval then k.target, k.targetAt = kval, t end
+            -- the time limit starts when this seat can act on it (a crew state received while the aircraft
+            -- loads would otherwise be given up before the warm-up ends)
+            if k and kval then k.target, k.targetAt = kval, UCS.warm and t or nil end
+            local r = knob and UCS.radioByArg[tonumber(knob)]
+            if r and kval then r.target, r.targetAt, r.tries, r.presses = kval, UCS.warm and t or nil, 0, 0 end
             local arg, val = tonumber(kv[1]), tonumber(kv[2])
             if arg and val and UCS.ext.byArg[arg] then
                 -- the crew confirming a state this seat sent is not a change of theirs (field test
@@ -1377,6 +1410,7 @@ local function knobFrame(t)
     if full then UCS.nextKnobFull = t + 5 end
     for _, k in ipairs(UCS.knobs) do
         local v = knobRead(k, list)
+        if k.target and not k.targetAt then k.targetAt = t end
         if v then
             if k.target and extOwner() and t - (k.ownAt or -100) < 1.5 then
                 -- both seats turned it at once: the seat that owns the aircraft keeps its value
@@ -1438,6 +1472,104 @@ local function knobFrame(t)
         local all = {}
         for _, k in ipairs(UCS.knobs) do if k.fullText then table.insert(all, k.fullText) end end
         if #all > 0 then send("EXTFULL|" .. table.concat(all, ";")) end   -- kept by the client for late joiners
+    end
+end
+
+-- -----------------------------------------------------------------------------
+-- Radios synced by their display (0.1.17, MH-6J ARC-182): the manual digits and the preset live only in the
+-- mod script, set by spring-loaded switches and an endless knob (field test 2026-12-11: the copilot joined on
+-- another frequency). The value sent is mode * 1000000 + displayed kHz; the other seat, once in the same
+-- mode (the mode selector is a plain switch, synced as such), presses the mod's own up/down keys until its
+-- display shows the same frequency.
+-- -----------------------------------------------------------------------------
+local function radioRead(r, list, cockpit)
+    local m = readArg(cockpit, r.modeArg)
+    if not m then return nil end
+    local p = {}
+    for i = 1, 3 do
+        p[i] = tonumber(string.match(list, "%f[%w_]" .. r.params[i] .. ":%s*(%-?[%d%.]+)"))
+        if not p[i] then return nil end
+    end
+    local khz = math.floor(p[1] * 1000 + p[2] * 100 + p[3] + 0.5)
+    return math.floor(m / r.modeStep + 0.1) * 1000000 + khz
+end
+
+-- manual frequency (kHz) -> index of each digit, largest first
+local function radioDigits(r, khz)
+    local rem, idx = khz - r.base, {}
+    if rem < 0 then return nil end
+    for i, d in ipairs(r.digits) do
+        local n = math.floor(rem / d.khz)
+        if n >= d.count then return nil end
+        idx[i] = n
+        rem = rem - n * d.khz
+    end
+    if rem ~= 0 then return nil end
+    return idx
+end
+
+local function radioFrame(t)
+    if #UCS.radios == 0 or not UCS.warm or t < (UCS.nextRadio or 0) then return end
+    UCS.nextRadio = t + 0.1
+    if type(list_cockpit_params) ~= "function" then return end
+    local ok, list = pcall(list_cockpit_params)
+    local cockpit = GetDevice(0)
+    if not ok or type(list) ~= "string" or not cockpit then return end
+    local out = {}
+    local full = t >= (UCS.nextRadioFull or 0)
+    if full then UCS.nextRadioFull = t + 5 end
+    for _, r in ipairs(UCS.radios) do
+        local v = radioRead(r, list, cockpit)
+        if r.target and not r.targetAt then r.targetAt = t end
+        if v then
+            local mode, tmode = math.floor(v / 1000000), r.target and math.floor(r.target / 1000000)
+            if r.target and (v == r.target or t - r.targetAt > 8 or (r.tries or 0) > 3) then
+                if v ~= r.target then
+                    send("DIAG|Radio " .. r.params[1] .. ": could not reach the crew's frequency (" ..
+                        string.format("%.3f", (r.target % 1000000) / 1000) .. ", here " .. string.format("%.3f", (v % 1000000) / 1000) .. ")")
+                end
+                r.target, r.sent = nil, v              -- reached (or given up): not a change of this seat
+            elseif r.target then
+                -- wait for this seat's mode selector to follow the crew's, then for the last presses to show
+                if mode == tmode and t >= (r.next or 0) then
+                    if mode == r.manual then
+                        local want, have = radioDigits(r, r.target % 1000000), radioDigits(r, v % 1000000)
+                        if want and have then
+                            for i, d in ipairs(r.digits) do
+                                local n = (want[i] - have[i]) % d.count
+                                local cmd = d.up
+                                if n > d.count / 2 then n, cmd = d.count - n, d.down end
+                                for _ = 1, n do pcall(LoSetCommand, cmd, 1) end
+                            end
+                        end
+                        r.tries = (r.tries or 0) + 1
+                        r.next = t + 0.5
+                    elseif mode == r.preset and r.presetUp > 0 then
+                        -- the presets are only known by their frequency: next one until it matches
+                        r.presses = (r.presses or 0) + 1
+                        if r.presses > r.presetCount + 1 then r.tries = 99
+                        else pcall(LoSetCommand, r.presetUp, 1) end
+                        r.next = t + 0.2
+                    end
+                end
+            elseif r.sent == nil then
+                r.sent = v                             -- first value: primed, the crew member's state wins
+            elseif v ~= r.sent then
+                -- a new mode that came from the crew (their selector, applied here): the frequency it shows
+                -- is theirs to send, announcing this seat's would fight over it (preset vs preset)
+                local lock = UCS.ignoreUntil[r.modeArg]
+                local crewMode = math.floor(r.sent / 1000000) ~= mode and lock and now() < lock + 2
+                r.sent = v
+                if not crewMode then table.insert(out, "k" .. r.arg .. "=" .. v) end
+            end
+            if full and not r.target then r.fullText = "k" .. r.arg .. "=" .. v end
+        end
+    end
+    if #out > 0 then send("EXT|" .. table.concat(out, ";")) end
+    if full then
+        local all = {}
+        for _, r in ipairs(UCS.radios) do if r.fullText then table.insert(all, r.fullText) end end
+        if #all > 0 then send("EXTFULL|" .. table.concat(all, ";")) end
     end
 end
 extReset()
@@ -1631,6 +1763,7 @@ LuaExportAfterNextFrame = function()
                 hookFrame(w)
                 extFrame(w)
                 knobFrame(w)
+                radioFrame(w)
                 sendFlight(cockpit, w)
                 injectFlight(cockpit, w)
                 if UCS.diag then diagFrame(cockpit, w) end

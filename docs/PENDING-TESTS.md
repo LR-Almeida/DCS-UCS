@@ -361,3 +361,22 @@ Logs: test-logs/2026-12-05-Pedro2 (MH-6J, then UH-60L; user's PC owner seat, Ped
       in the pilot seat; the gunners must leave in both seats, log "One-way action: key command 10241 pressed".
       Unknown: whether a jettison in the seat that does not own the aircraft is seen by the owner's DCS at all
       (if the copilot's own press does not change arg 605 there, nothing is sent: then only the pilot can drop)
+
+## Sixth field test (2026-12-11, 0.1.16 with Pedro) and fixes after it
+
+Logs: test-logs/2026-12-11-Pedro (MH-6J; user's PC owner seat, Pedro seat 2). Pedro's clock is ~3 h ahead.
+- [ ] FAILED, fixed after 0.1.16: MH-6J radio 2 (AN/ARC-182) not synced when the copilot joined with the radio
+      already on (pilot on 251.000). The manual digits and the preset live only in Radios/ANARC182/anarc_182.lua,
+      moved by spring-loaded switches (args 622-625, two commands each; the profile replayed only "down") and an
+      endless preset knob (631): no switch position holds them. New ProfileGen scan (RadioParser, schema 13): the
+      display params <X>_MHZ/_100KHZ/_10KHZ, the manual formula (base + digit * weight), each digit's up/down key
+      and wrap, the preset key and count, the frequency mode selector arg (628, step 0.2; manual 1, preset 3).
+      Those switch args are removed from the profile (117 -> 112). Export sends k93001 = mode * 1e6 + displayed
+      kHz; the other seat, once in the same mode, presses the digit keys (manual) or the next-preset key until
+      its display matches (8 s / 4 tries). A mode change applied from the crew is not announced (no preset fight).
+      Also: knob targets received while loading no longer time out before the warm-up ends.
+      radio.lua offline (two seats, real Export, fake ARC-182): late joiner on preset 251.000, mode changes,
+      manual digits both ways, preset from the copilot OK; deploy.lua still OK.
+      To test: pilot on a preset and on a manual frequency, copilot joins -> same frequency on the display; change
+      digits / preset from each seat. ARC-210 (radio 3) not covered: its channel/frequency also live only in the
+      script (other display params), check whether it needs the same

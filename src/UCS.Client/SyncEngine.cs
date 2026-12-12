@@ -586,7 +586,7 @@ public sealed class SyncEngine : IDisposable
         if (msg.Values == null || msg.Values.Count == 0) return;
         lock (_gate)
         {
-            if (IsStandby || _profile == null || (_profile.External == null && _profile.Knobs == null)) return;
+            if (IsStandby || _profile == null || (_profile.External == null && _profile.Knobs == null && _profile.Radios == null)) return;
             if (!string.Equals(msg.Aircraft, _profileAircraft, StringComparison.OrdinalIgnoreCase)) return;
         }
         _bridge.SendToExport("EXTSET|" + string.Join(";", msg.Values.Select(kv =>
@@ -612,6 +612,11 @@ public sealed class SyncEngine : IDisposable
             .Select(k => $"{k.Arg}:{k.DeviceId}:{k.CommandId}:{k.Param}:{D(k.Step)}:{D(k.Wrap)}" +
                 (k.Values is { Count: > 0 } ? ":" + string.Join("/", k.Values) : k.Set ? ":="
                     : k.OneWayTo is { } to ? ":>" + D(to) : ""))));
+        // RADIODEF|<arg>:<mode arg>:<mode step>:<manual mode>:<preset mode>:<p MHz>,<p 100k>,<p 10k>:<base kHz>:
+        //          <kHz>/<count>/<up>/<down>,...:<preset up>/<preset count>;...   radios synced by display (empty = none)
+        _bridge.SendToExport("RADIODEF|" + string.Join(";", (profile.Radios ?? new List<RadioDisplay>())
+            .Select(r => $"{r.Arg}:{r.ModeArg}:{D(r.ModeStep)}:{r.ManualMode}:{r.PresetMode}:{string.Join(",", r.Params)}:{r.BaseKhz}:" +
+                string.Join(",", r.Digits.Select(d => $"{d.Khz}/{d.Count}/{d.Up}/{d.Down}")) + $":{r.PresetUp}/{r.PresetCount}")));
         var t = profile.Trim;
         _bridge.SendToExport(t is { CanHandOver: true }
             ? $"TRIM|{t.Release}|{t.ReleaseEnd}|{t.Set}|{t.Reset}"

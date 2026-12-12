@@ -17,6 +17,15 @@
 Windows 10/11 x64. No .NET install needed (self-contained). The executables are not code-signed yet, so
 Windows SmartScreen may warn on first run.
 
+## What's new in 0.1.17-alpha
+
+- **Fix: MH-6J radio 2 (AN/ARC-182) frequency not synced.** Its manual frequency and preset channel are kept only
+  by the mod's radio script (the frequency switches spring back to centre and the preset knob turns endlessly),
+  so a crew member joining with the radio already set stayed on the mod's default, and some changes in flight
+  did not reach the other seat. The radio is now synced by the frequency on its display: the other seat steps
+  the same digits / presets until it shows the same. Profiles are regenerated once (schema 13).
+- **Everyone in the crew should update to 0.1.17.** Restart DCS after updating.
+
 ## What's new in 0.1.16-alpha
 
 - **MH-6J: "Deploy Gunner" (dropping the troops / gunners on the benches) is synced.** Each PC runs its own copy

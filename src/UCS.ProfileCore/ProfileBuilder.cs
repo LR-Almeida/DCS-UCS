@@ -109,6 +109,20 @@ public static class ProfileBuilder
             };
         }
 
+        // Radios whose frequency only the mod script keeps: synced by their display, not by their switches.
+        try
+        {
+            var (radios, radioSwitches) = RadioParser.Parse(scriptsDir, elements, result.Warnings);
+            profile.Radios = radios.Count > 0 ? radios : null;
+            if (radios.Count > 0)
+                foreach (var arg in profile.Args.Where(kv => radioSwitches.Contains(kv.Value.CommandId)).Select(kv => kv.Key).ToList())
+                    profile.Args.Remove(arg);
+        }
+        catch (Exception ex)
+        {
+            result.Warnings.Add("Radio scan failed: " + ex.Message);
+        }
+
         // External-model states changed only from the keyboard (doors, landing light...).
         try
         {
