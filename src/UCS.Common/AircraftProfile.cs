@@ -254,4 +254,9 @@ public sealed class RadioDigit
     public int Down { get; set; }
     /// <summary>Cursor position that selects this digit (radios with a cursor only).</summary>
     public int Cursor { get; set; }
+    /// <summary>Device of a cockpit command that adds value * step (T-45 spring switches: Up = Down = that
+    /// command, sent with +1 / -1 to the device). 0 = Up / Down are key commands.</summary>
+    public int Device { get; set; }
+    /// <summary>Stops at both ends instead of wrapping around.</summary>
+    public bool Clamp { get; set; }
 }

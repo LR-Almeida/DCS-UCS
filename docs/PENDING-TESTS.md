@@ -395,3 +395,11 @@ Logs: test-logs/2026-12-11-Pedro (MH-6J; user's PC owner seat, Pedro seat 2). Pe
       radio3.lua offline: AM/FM both ways and late joiner on 300.000 AM OK.
       To test: radio 3 on 300.000, pick AM in one seat -> the other shows AM.
       Not covered: the UH-60L AN/ARC-201 keypad frequencies (would need LOAD mode and typing in the other seat).
+- [ ] T-45 COMM 1 / COMM 2 manual frequency (Systems/COMM1Controls.lua, COMM2Controls.lua): spring switches
+      (args 250-253 / 274-277) send +1 / -1 to device_commands.COMMxfreq* that add a step with limit(); display
+      COMMx_FREQUENCY (kHz) in mode 0 (FreqSelType arg 248 / 272, math.ceil(value/0.22)). RadioParser.FromAdditive
+      (digits with Device + Clamp); those 8 args leave the switch sync (144 -> 136). The Export steps them with
+      GetDevice(dev):SetCommand(cmd, +1/-1); modes other than manual/preset (guard, channel) are left to switches.
+      t45.lua offline: late joiner, changes both ways, preset and back OK.
+      To test: one seat on a manual frequency, the other joins -> same; change digits from each seat. Watch for:
+      GetDevice(3):SetCommand from the Export really reaching the COMM1 script in DCS.

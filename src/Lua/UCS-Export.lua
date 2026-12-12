@@ -496,7 +496,7 @@ local function handleMessage(msg)
                 for _, d in ipairs(split(f[8] or "", ",")) do
                     local x = split(d, "/")
                     local dg = { khz = tonumber(x[1]), count = tonumber(x[2]), up = tonumber(x[3]), down = tonumber(x[4]),
-                                 cursor = tonumber(x[5]) or 0 }
+                                 cursor = tonumber(x[5]) or 0, dev = tonumber(x[6]) or 0, clamp = x[7] == "1" }
                     if dg.khz and dg.khz > 0 and dg.count and dg.up and dg.down then table.insert(r.digits, dg) end
                 end
                 table.sort(r.digits, function(a, b) return a.khz > b.khz end)   -- largest first
@@ -1529,6 +1529,19 @@ end
 
 local function radioMode(v) return math.floor(v / 1000000) % 100 end
 
+-- steps a digit from index have to want: by its keys, or (T-45) its cockpit command with +1 / -1
+local function radioStep(d, have, want)
+    local n, up = (want - have) % d.count, true
+    if d.clamp then n, up = math.abs(want - have), want > have
+    elseif n > d.count / 2 then n, up = d.count - n, false end
+    if n == 0 then return end
+    local dev = d.dev > 0 and GetDevice(d.dev)
+    for _ = 1, n do
+        if dev then pcall(dev.SetCommand, dev, up and d.up or d.down, up and 1 or -1)
+        else pcall(LoSetCommand, up and d.up or d.down, 1) end
+    end
+end
+
 -- manual frequency (kHz) -> index of each digit, largest first
 local function radioDigits(r, khz)
     local rem, idx = khz - r.base, {}
@@ -1566,7 +1579,9 @@ local function radioFrame(t)
                 r.target, r.sent = nil, v              -- reached (or given up): not a change of this seat
             elseif r.target then
                 -- wait for this seat's mode selector to follow the crew's, then for the last presses to show
-                if mode == tmode and t >= (r.next or 0) then
+                if mode == tmode and mode ~= r.manual and mode ~= r.preset then
+                    r.target, r.sent = nil, v          -- a mode this sync does not set (guard, T-45 channel): switches' job
+                elseif mode == tmode and t >= (r.next or 0) then
                     if mode == r.manual and r.toggle and r.target % 1000000 == v % 1000000 then
                         -- same frequency, other choice: line cursor to its line, then flip it
                         local tg = r.toggle
@@ -1591,10 +1606,7 @@ local function radioFrame(t)
                                 if want[i] ~= have[i] then
                                     local cur = radioParam(list, r.cursorParam)
                                     if cur and math.floor(cur + 0.5) == d.cursor then
-                                        local n = (want[i] - have[i]) % d.count
-                                        local cmd = d.up
-                                        if n > d.count / 2 then n, cmd = d.count - n, d.down end
-                                        for _ = 1, n do pcall(LoSetCommand, cmd, 1) end
+                                        radioStep(d, have[i], want[i])
                                         r.tries = (r.tries or 0) + 1
                                     else
                                         local n = 1
@@ -1611,10 +1623,7 @@ local function radioFrame(t)
                         else
                             if want and have then
                                 for i, d in ipairs(r.digits) do
-                                    local n = (want[i] - have[i]) % d.count
-                                    local cmd = d.up
-                                    if n > d.count / 2 then n, cmd = d.count - n, d.down end
-                                    for _ = 1, n do pcall(LoSetCommand, cmd, 1) end
+                                    radioStep(d, have[i], want[i])
                                 end
                             end
                             r.tries = (r.tries or 0) + 1

@@ -613,7 +613,7 @@ public sealed class SyncEngine : IDisposable
                 (k.Values is { Count: > 0 } ? ":" + string.Join("/", k.Values) : k.Set ? ":="
                     : k.OneWayTo is { } to ? ":>" + D(to) : ""))));
         // RADIODEF|<arg>:<mode arg>:<mode step>:<manual mode>:<preset mode>:<param>*<kHz>,...:<base kHz>:
-        //          <kHz>/<count>/<up>/<down>/<cursor>,...:<preset up>/<preset count>:
+        //          <kHz>/<count>/<up>/<down>/<cursor>/<device>/<clamp>,...:<preset up>/<preset count>:
         //          <cursor param>/<cursor key>/<key value>/<first>/<count>:
         //          <toggle param>/<min kHz>/<key>/<key value>/<line param>/<line key>/<line value>/<line pos>/<line first>/<line count>;...
         //          radios synced by display (empty = none)
@@ -621,7 +621,7 @@ public sealed class SyncEngine : IDisposable
             .Where(r => r.Params.Count > 0 && r.Params.Count == r.ParamKhz.Count)
             .Select(r => $"{r.Arg}:{r.ModeArg}:{r.ModeStep.ToString("R", CultureInfo.InvariantCulture)}:{r.ManualMode}:{r.PresetMode}:" +
                 string.Join(",", r.Params.Select((p, i) => p + "*" + D(r.ParamKhz[i]))) + $":{r.BaseKhz}:" +
-                string.Join(",", r.Digits.Select(d => $"{d.Khz}/{d.Count}/{d.Up}/{d.Down}/{d.Cursor}")) + $":{r.PresetUp}/{r.PresetCount}:" +
+                string.Join(",", r.Digits.Select(d => $"{d.Khz}/{d.Count}/{d.Up}/{d.Down}/{d.Cursor}/{d.Device}/{(d.Clamp ? 1 : 0)}")) + $":{r.PresetUp}/{r.PresetCount}:" +
                 (string.IsNullOrEmpty(r.CursorParam) ? "" : $"{r.CursorParam}/{r.CursorKey}/{r.CursorValue}/{r.CursorFirst}/{r.CursorCount}") + ":" +
                 (r.Toggle is not { } g ? "" : $"{g.Param}/{g.MinKhz}/{g.Key}/{g.KeyValue}/{g.LineParam}/{g.LineKey}/{g.LineValue}/{g.LinePos}/{g.LineFirst}/{g.LineCount}"))));
         var t = profile.Trim;

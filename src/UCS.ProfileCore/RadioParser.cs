@@ -46,7 +46,7 @@ public static partial class RadioParser
             if (!text.Contains("set_frequency", StringComparison.Ordinal) || !text.Contains("SetCommand", StringComparison.Ordinal)) continue;
             text = Regex.Replace(text, @"--.*$", "", RegexOptions.Multiline);
             cmds ??= AxisCommandParser.EvaluateCommandDefs(scriptsDir, warnings);
-            var r = FromScript(text, cmds, elements, switches);
+            var r = FromScript(text, cmds, elements, switches) ?? FromAdditive(text, cmds, elements, switches);
             if (r == null) continue;
             r.Arg = ArgBase + radios.Count + 1;
             radios.Add(r);
@@ -223,6 +223,66 @@ public static partial class RadioParser
                                                     Regex.Escape(name) + @"\s*\(\s*\)"))
                 if (Id(m.Groups[1].Value) > 0) switches.Add(Id(m.Groups[1].Value));
         return radio;
+    }
+
+    /// <summary>
+    /// Digits added to by spring switches that send +1 / -1 (VNAO T-45 Systems/COMM1Controls.lua):
+    ///     if command == device_commands.COMM1freqTens then freqTens = freqTens + 10000*value freqTens = limit(freqTens, 0, 400000)
+    ///     ... frequency = freqTens + freqOnes + freqTenths + freqHundredths
+    ///     if modeSelected==0 then display_frequency:set(frequency)
+    ///     elseif command == device_commands.COMM1FreqSelType then modeSelected = math.ceil(value/0.22)
+    /// The other modes (guard, preset channel, channel frequency) follow switches that hold their position.
+    /// </summary>
+    internal static RadioDisplay? FromAdditive(string text, Dictionary<string, int> cmds, IReadOnlyList<ClickableElement> elements, HashSet<int> switches)
+    {
+        int Id(string n) => cmds.TryGetValue(n, out var id) ? id : 0;
+        var parts = new Dictionary<string, (int Cmd, int Step, int Lo, int Hi)>(StringComparer.Ordinal);
+        foreach (Match m in Regex.Matches(text, @"command\s*==\s*(device_commands\.\w+)\s+then\s+(\w+)\s*=\s*\2\s*\+\s*(\d+)\s*\*\s*value\s+" +
+                                                @"\2\s*=\s*limit\s*\(\s*\2\s*,\s*(\d+)\s*,\s*(\d+)\s*\)"))
+        {
+            int I(int g) => int.Parse(m.Groups[g].Value, CultureInfo.InvariantCulture);
+            if (Id(m.Groups[1].Value) > 0 && I(3) > 0) parts[m.Groups[2].Value] = (Id(m.Groups[1].Value), I(3), I(4), I(5));
+        }
+        if (parts.Count < 2) return null;
+        foreach (Match sum in Regex.Matches(text, @"(\w+)\s*=\s*(\w+(?:\s*\+\s*\w+)+)"))
+        {
+            var vars = sum.Groups[2].Value.Split('+').Select(s => s.Trim()).ToList();
+            if (vars.Count < 2 || vars.Any(v => !parts.ContainsKey(v)) || vars.Distinct().Count() != vars.Count) continue;
+            var freqVar = Regex.Escape(sum.Groups[1].Value);
+            var shown = Regex.Match(text, @"if\s+(\w+)\s*==\s*(\d+)\s+then\s+(\w+)\s*:\s*set\s*\(\s*" + freqVar + @"\s*\)");
+            if (!shown.Success) continue;
+            var handle = Regex.Match(text, @"local\s+" + Regex.Escape(shown.Groups[3].Value) + @"\s*=\s*get_param_handle\s*\(\s*""(\w+)""\s*\)");
+            if (!handle.Success) continue;
+            var modeVar = Regex.Escape(shown.Groups[1].Value);
+            var sel = Regex.Match(text, @"command\s*==\s*(device_commands\.\w+)\s+then\s+" + modeVar +
+                                        @"\s*=\s*math\.(?:floor|ceil)\s*\(\s*value\s*/\s*([\d\.]+)\s*\)");
+            if (!sel.Success) continue;
+            var modeEl = elements.FirstOrDefault(e => e.CommandId == Id(sel.Groups[1].Value));
+            var step = Num(sel.Groups[2].Value);
+            if (modeEl == null || step <= 0) continue;
+            var digits = new List<RadioDigit>();
+            var baseKhz = 0;
+            foreach (var v in vars)
+            {
+                var p = parts[v];
+                var el = elements.FirstOrDefault(e => e.CommandId == p.Cmd);
+                if (el == null || p.Hi <= p.Lo || (p.Hi - p.Lo) % p.Step != 0) return null;
+                baseKhz += p.Lo;
+                digits.Add(new RadioDigit { Khz = p.Step, Count = (p.Hi - p.Lo) / p.Step + 1, Up = p.Cmd, Down = p.Cmd, Device = el.DeviceId, Clamp = true });
+            }
+            foreach (var d in digits) switches.Add(d.Up);
+            return new RadioDisplay
+            {
+                ModeArg = modeEl.ArgId,
+                ModeStep = step,
+                ManualMode = int.Parse(shown.Groups[2].Value, CultureInfo.InvariantCulture),
+                Params = new List<string> { handle.Groups[1].Value },
+                ParamKhz = new List<double> { 1 },
+                BaseKhz = baseKhz,
+                Digits = digits,
+            };
+        }
+        return null;
     }
 
     /// <summary>The cockpit parameter a script variable is shown in: "local H = get_param_handle("P") ... H:set(var)".</summary>

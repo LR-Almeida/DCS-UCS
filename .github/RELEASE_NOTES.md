@@ -28,6 +28,10 @@ Windows SmartScreen may warn on first run.
   knob and a cursor that picks the digit, all kept only by the script. The other seat moves its cursor to each
   digit that differs and turns the knob until its display matches. Its AM/FM choice (used from 255 MHz up) is
   synced too: the other seat puts its line cursor on AM/FM and flips it.
+- **T-45: COMM 1 and COMM 2 manual frequencies synced the same way.** Their digit switches spring back and only
+  add or subtract, so the frequency was kept only by the script (a crew member joining saw the mod's default).
+  Channel, guard and AM/FM were already synced by their switches. The AH-6J uses the same radios as the MH-6J
+  and gets the same fixes; the OH-6A radios were already synced.
 - Not covered: the UH-60L AN/ARC-201 (FM) frequencies typed on its keypad. They would need the radio switched to
   LOAD and the frequency typed in the other seat; the keypad buttons are still replayed in the other seat as before.
 - **Everyone in the crew should update to 0.1.17.** Restart DCS after updating.
