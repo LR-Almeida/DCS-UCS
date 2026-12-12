@@ -388,5 +388,10 @@ Logs: test-logs/2026-12-11-Pedro (MH-6J; user's PC owner seat, Pedro seat 2). Pe
       first digit that differs, then turns the knob (0.3 s per step). radio2.lua offline (both radios): late
       joiner, in-flight digits both ways, ARC-210 preset OK; radio.lua and deploy.lua still OK.
       To test: as for the ARC-182, on radio 3. Watch for: LoSetCommand(10098, 0) really moving the cursor in DCS.
-      Not covered: ARC-210 AM/FM choice above 255 MHz (line cursor + ">" button, still replayed as buttons) and
-      the UH-60L AN/ARC-201 keypad frequencies (would need LOAD mode and typing in the other seat).
+      ARC-210 AM/FM (from 255 MHz, manual only): modulation_switch, shown in ANARC210_TC_1, flipped by
+      Keys.arc210_button2 (10104, value 0) when the line cursor ARC210_LC (moved by Keys.arc210_button1 10103,
+      value 0, 0..4) is on 1. Sent as +1e8 on the radio value. Buttons 655/656 removed from the switch sync (a
+      replay would flip it twice); the other cosmetic "triangle" choices on that page are no longer mirrored.
+      radio3.lua offline: AM/FM both ways and late joiner on 300.000 AM OK.
+      To test: radio 3 on 300.000, pick AM in one seat -> the other shows AM.
+      Not covered: the UH-60L AN/ARC-201 keypad frequencies (would need LOAD mode and typing in the other seat).

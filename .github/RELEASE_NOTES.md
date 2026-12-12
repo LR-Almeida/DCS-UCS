@@ -26,7 +26,8 @@ Windows SmartScreen may warn on first run.
   the same digits / presets until it shows the same. Profiles are regenerated once (schema 13).
 - **MH-6J radio 3 (AN/ARC-210) synced the same way.** Same issue: its digits and preset are turned with one
   knob and a cursor that picks the digit, all kept only by the script. The other seat moves its cursor to each
-  digit that differs and turns the knob until its display matches.
+  digit that differs and turns the knob until its display matches. Its AM/FM choice (used from 255 MHz up) is
+  synced too: the other seat puts its line cursor on AM/FM and flips it.
 - Not covered: the UH-60L AN/ARC-201 (FM) frequencies typed on its keypad. They would need the radio switched to
   LOAD and the frequency typed in the other seat; the keypad buttons are still replayed in the other seat as before.
 - **Everyone in the crew should update to 0.1.17.** Restart DCS after updating.

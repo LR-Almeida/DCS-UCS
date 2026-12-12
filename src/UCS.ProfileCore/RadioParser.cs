@@ -168,24 +168,53 @@ public static partial class RadioParser
         // the cursor: "<cursor> = <cursor> + 1 if <cursor> > N then <cursor> = M", moved on by a key, shown in a parameter
         if (cursorVar != null)
         {
-            var cv = Regex.Escape(cursorVar);
-            var step = Regex.Match(text, @"command\s*==\s*(Keys\.\w+)\s+then\s+((?:if\s+[^\n]*?\s+then\s+)*)" + cv + @"\s*=\s*" + cv +
-                                         @"\s*\+\s*1\s+if\s+" + cv + @"\s*>\s*(\d+)\s+then\s+" + cv + @"\s*=\s*(\d+)");
-            var show = Regex.Match(text, @"(\w+)\s*:\s*set\s*\(\s*" + cv + @"\s*\)");
-            if (!step.Success || Id(step.Groups[1].Value) <= 0 || !show.Success) return null;
-            var handle = Regex.Match(text, @"local\s+" + Regex.Escape(show.Groups[1].Value) + @"\s*=\s*get_param_handle\s*\(\s*""(\w+)""\s*\)");
-            if (!handle.Success) return null;
-            var first = int.Parse(step.Groups[4].Value, CultureInfo.InvariantCulture);
-            radio.CursorParam = handle.Groups[1].Value;
-            radio.CursorKey = Id(step.Groups[1].Value);
-            radio.CursorValue = Regex.IsMatch(step.Groups[2].Value, @"value\s*==\s*0\b") ? 0 : 1;
-            radio.CursorFirst = first;
-            radio.CursorCount = int.Parse(step.Groups[3].Value, CultureInfo.InvariantCulture) - first + 1;
-            if (radio.CursorCount < 1 || digits.Any(d => d.Cursor < first || d.Cursor >= first + radio.CursorCount)) return null;
+            var c = Stepper(text, cursorVar, cmds);
+            if (c == null) return null;
+            radio.CursorParam = c.Value.Param;
+            radio.CursorKey = c.Value.Key;
+            radio.CursorValue = c.Value.Value;
+            radio.CursorFirst = c.Value.First;
+            radio.CursorCount = c.Value.Count;
+            if (digits.Any(d => d.Cursor < c.Value.First || d.Cursor >= c.Value.First + c.Value.Count)) return null;
             foreach (var a in axisCmds) if (Id(a) > 0) switches.Add(Id(a));
             // the push of that knob only moves the cursor: left to this sync too
-            var push = Regex.Match(text, @"command\s*==\s*(device_commands\.\w+)\s+or\s+command\s*==\s*" + Regex.Escape(step.Groups[1].Value) + @"\b");
-            if (push.Success && Id(push.Groups[1].Value) > 0) switches.Add(Id(push.Groups[1].Value));
+            if (c.Value.DeviceCommand > 0) switches.Add(c.Value.DeviceCommand);
+        }
+
+        // a two-way choice kept by the script from a manual frequency up (ARC-210: AM/FM at 255 MHz and above):
+        //   elseif frequency >= 255 then modulation = modulation_switch ...  <display>:set(modulation)
+        //   if line_cursor_pos == 1 then if modulation_switch < 0.5 then modulation_switch = 1 else ... (under a key)
+        foreach (Match th in Regex.Matches(text, @"\b" + Regex.Escape(man.Groups[3].Value) + @"\s*>=\s*([\d\.]+)\s+then\s+(\w+)\s*=\s*(\w+)\b"))
+        {
+            var shownVar = th.Groups[2].Value;
+            var sw = Regex.Escape(th.Groups[3].Value);
+            var flip = Regex.Match(text, @"if\s+(\w+)\s*==\s*(\d+)\s+then\s+if\s+" + sw + @"\s*<\s*0?\.5\s+then\s+" + sw + @"\s*=\s*1\s+else\s+" + sw + @"\s*=\s*0");
+            var show = ParamOf(text, shownVar);
+            if (!flip.Success || show == null) continue;
+            var line = Stepper(text, flip.Groups[1].Value, cmds);
+            if (line == null) continue;
+            var keyM = Regex.Matches(text[..flip.Index], @"command\s*==\s*(device_commands\.\w+)\s+or\s+command\s*==\s*(Keys\.\w+)\s+then").LastOrDefault();
+            if (keyM == null || Id(keyM.Groups[2].Value) <= 0) continue;
+            var between = text[keyM.Index..flip.Index];
+            var pos = int.Parse(flip.Groups[2].Value, CultureInfo.InvariantCulture);
+            if (pos < line.Value.First || pos >= line.Value.First + line.Value.Count) continue;
+            radio.Toggle = new RadioToggle
+            {
+                Param = show,
+                MinKhz = (int)Math.Round(Num(th.Groups[1].Value) * 1000),
+                Key = Id(keyM.Groups[2].Value),
+                KeyValue = Regex.IsMatch(between, @"value\s*==\s*0\b") ? 0 : 1,
+                LineParam = line.Value.Param,
+                LineKey = line.Value.Key,
+                LineValue = line.Value.Value,
+                LinePos = pos,
+                LineFirst = line.Value.First,
+                LineCount = line.Value.Count,
+            };
+            // both buttons are left to this sync: replaying them too would flip the choice twice
+            if (Id(keyM.Groups[1].Value) > 0) switches.Add(Id(keyM.Groups[1].Value));
+            if (line.Value.DeviceCommand > 0) switches.Add(line.Value.DeviceCommand);
+            break;
         }
 
         // the switches that only step the digits: left to this sync
@@ -194,6 +223,33 @@ public static partial class RadioParser
                                                     Regex.Escape(name) + @"\s*\(\s*\)"))
                 if (Id(m.Groups[1].Value) > 0) switches.Add(Id(m.Groups[1].Value));
         return radio;
+    }
+
+    /// <summary>The cockpit parameter a script variable is shown in: "local H = get_param_handle("P") ... H:set(var)".</summary>
+    private static string? ParamOf(string text, string var)
+    {
+        var show = Regex.Match(text, @"(\w+)\s*:\s*set\s*\(\s*" + Regex.Escape(var) + @"\s*\)");
+        if (!show.Success) return null;
+        var handle = Regex.Match(text, @"local\s+" + Regex.Escape(show.Groups[1].Value) + @"\s*=\s*get_param_handle\s*\(\s*""(\w+)""\s*\)");
+        return handle.Success ? handle.Groups[1].Value : null;
+    }
+
+    /// <summary>A cursor variable moved on by a key: "command == Keys.K then [if ... then] v = v + 1 if v > N then v = M",
+    /// shown in a parameter. Also the device command handled with that key ("command == device_commands.D or command == Keys.K").</summary>
+    private static (string Param, int Key, int Value, int First, int Count, int DeviceCommand)? Stepper(string text, string var, Dictionary<string, int> cmds)
+    {
+        int Id(string n) => cmds.TryGetValue(n, out var id) ? id : 0;
+        var v = Regex.Escape(var);
+        var step = Regex.Match(text, @"command\s*==\s*(Keys\.\w+)\s+then\s+((?:if\s+[^\n]*?\s+then\s+)*)" + v + @"\s*=\s*" + v +
+                                     @"\s*\+\s*1\s+if\s+" + v + @"\s*>\s*(\d+)\s+then\s+" + v + @"\s*=\s*(\d+)");
+        var param = ParamOf(text, var);
+        if (!step.Success || Id(step.Groups[1].Value) <= 0 || param == null) return null;
+        var first = int.Parse(step.Groups[4].Value, CultureInfo.InvariantCulture);
+        var count = int.Parse(step.Groups[3].Value, CultureInfo.InvariantCulture) - first + 1;
+        if (count < 1) return null;
+        var dev = Regex.Match(text, @"command\s*==\s*(device_commands\.\w+)\s+or\s+command\s*==\s*" + Regex.Escape(step.Groups[1].Value) + @"\b");
+        return (param, Id(step.Groups[1].Value), Regex.IsMatch(step.Groups[2].Value, @"value\s*==\s*0\b") ? 0 : 1, first, count,
+                dev.Success ? Id(dev.Groups[1].Value) : 0);
     }
 
     /// <summary>The "command == device_commands.X then" block that contains this position.</summary>

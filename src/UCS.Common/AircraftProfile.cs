@@ -222,6 +222,26 @@ public sealed class RadioDisplay
     public int CursorValue { get; set; } = 1;
     public int CursorFirst { get; set; } = 1;
     public int CursorCount { get; set; }
+    /// <summary>A two-way choice kept only by the script that applies from a manual frequency up (ARC-210 AM/FM
+    /// at 255 MHz and above). Null = none.</summary>
+    public RadioToggle? Toggle { get; set; }
+}
+
+public sealed class RadioToggle
+{
+    /// <summary>Cockpit parameter that shows the choice (0/1), and the manual frequency (kHz) from which it applies.</summary>
+    public string Param { get; set; } = "";
+    public int MinKhz { get; set; }
+    /// <summary>Key that flips it (pressed with KeyValue) while the line cursor is on LinePos.</summary>
+    public int Key { get; set; }
+    public int KeyValue { get; set; } = 1;
+    /// <summary>The line cursor: parameter that shows it, key that moves it on, and its positions.</summary>
+    public string LineParam { get; set; } = "";
+    public int LineKey { get; set; }
+    public int LineValue { get; set; } = 1;
+    public int LinePos { get; set; }
+    public int LineFirst { get; set; }
+    public int LineCount { get; set; }
 }
 
 public sealed class RadioDigit

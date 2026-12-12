@@ -508,7 +508,15 @@ local function handleMessage(msg)
                     r.cursorParam, r.cursorKey, r.cursorValue = c[1], tonumber(c[2]), tonumber(c[3]) or 1
                     r.cursorFirst, r.cursorCount = tonumber(c[4]) or 1, tonumber(c[5])
                 end
+                -- a two-way choice from a manual frequency up, flipped under a line cursor (ARC-210 AM/FM)
+                local g = split(f[11] or "", "/")
+                if g[1] and g[1] ~= "" and tonumber(g[2]) and tonumber(g[3]) and g[5] and g[5] ~= "" and tonumber(g[6]) and tonumber(g[10]) then
+                    r.toggle = { param = g[1], minKhz = tonumber(g[2]), key = tonumber(g[3]), keyValue = tonumber(g[4]) or 1,
+                                 lineParam = g[5], lineKey = tonumber(g[6]), lineValue = tonumber(g[7]) or 1,
+                                 linePos = tonumber(g[8]) or 0, lineFirst = tonumber(g[9]) or 0, lineCount = tonumber(g[10]) }
+                end
                 r.maxTries = r.cursorParam and (2 * #r.digits + 2) or 3
+                if r.toggle then r.maxTries = r.maxTries + 2 end
                 if r.arg and r.modeArg and r.modeStep and r.modeStep > 0 and #r.params > 0 then
                     table.insert(UCS.radios, r)
                     UCS.radioByArg[r.arg] = r
@@ -1490,7 +1498,8 @@ end
 -- -----------------------------------------------------------------------------
 -- Radios synced by their display (0.1.17, MH-6J ARC-182 and ARC-210): the manual digits and the preset live only in the
 -- mod script, set by spring-loaded switches and an endless knob (field test 2026-12-11: the copilot joined on
--- another frequency). The value sent is mode * 1000000 + displayed kHz; the other seat, once in the same
+-- another frequency). The value sent is toggle * 1e8 + mode * 1e6 + displayed kHz (toggle: ARC-210 AM/FM,
+-- only from its manual frequency up, else 0); the other seat, once in the same
 -- mode (the mode selector is a plain switch, synced as such), presses the mod's own up/down keys until its
 -- display shows the same frequency.
 -- -----------------------------------------------------------------------------
@@ -1507,8 +1516,18 @@ local function radioRead(r, list, cockpit)
         if not p then return nil end
         khz = khz + p * r.weights[i]
     end
-    return math.floor(m / r.modeStep + 0.1) * 1000000 + math.floor(khz + 0.5)
+    local mode = math.floor(m / r.modeStep + 0.1)
+    khz = math.floor(khz + 0.5)
+    local tg = 0
+    if r.toggle and mode == r.manual and khz >= r.toggle.minKhz then
+        local p = radioParam(list, r.toggle.param)
+        if not p then return nil end
+        if p > 0.5 then tg = 1 end
+    end
+    return tg * 100000000 + mode * 1000000 + khz
 end
+
+local function radioMode(v) return math.floor(v / 1000000) % 100 end
 
 -- manual frequency (kHz) -> index of each digit, largest first
 local function radioDigits(r, khz)
@@ -1538,7 +1557,7 @@ local function radioFrame(t)
         local v = radioRead(r, list, cockpit)
         if r.target and not r.targetAt then r.targetAt = t end
         if v then
-            local mode, tmode = math.floor(v / 1000000), r.target and math.floor(r.target / 1000000)
+            local mode, tmode = radioMode(v), r.target and radioMode(r.target)
             if r.target and (v == r.target or t - r.targetAt > 8 or (r.tries or 0) > r.maxTries) then
                 if v ~= r.target then
                     send("DIAG|Radio " .. r.params[1] .. ": could not reach the crew's frequency (" ..
@@ -1548,7 +1567,23 @@ local function radioFrame(t)
             elseif r.target then
                 -- wait for this seat's mode selector to follow the crew's, then for the last presses to show
                 if mode == tmode and t >= (r.next or 0) then
-                    if mode == r.manual then
+                    if mode == r.manual and r.toggle and r.target % 1000000 == v % 1000000 then
+                        -- same frequency, other choice: line cursor to its line, then flip it
+                        local tg = r.toggle
+                        local cur = radioParam(list, tg.lineParam)
+                        if cur and math.floor(cur + 0.5) == tg.linePos then
+                            pcall(LoSetCommand, tg.key, tg.keyValue)
+                            r.tries = (r.tries or 0) + 1
+                        else
+                            local n = 1
+                            if cur then n = (tg.linePos - math.floor(cur + 0.5)) % tg.lineCount end
+                            if n < 1 then n = 1 end
+                            for _ = 1, n do pcall(LoSetCommand, tg.lineKey, tg.lineValue) end
+                            r.moves = (r.moves or 0) + 1
+                            if r.moves > 3 * #r.digits + 3 then r.tries = 99 end
+                        end
+                        r.next = t + 0.3
+                    elseif mode == r.manual then
                         local want, have = radioDigits(r, r.target % 1000000), radioDigits(r, v % 1000000)
                         if want and have and r.cursorParam then
                             -- one digit at a time: move the cursor to it, then turn the knob
@@ -1599,7 +1634,7 @@ local function radioFrame(t)
                 -- a new mode that came from the crew (their selector, applied here): the frequency it shows
                 -- is theirs to send, announcing this seat's would fight over it (preset vs preset)
                 local lock = UCS.ignoreUntil[r.modeArg]
-                local crewMode = math.floor(r.sent / 1000000) ~= mode and lock and now() < lock + 2
+                local crewMode = radioMode(r.sent) ~= mode and lock and now() < lock + 2
                 r.sent = v
                 if not crewMode then table.insert(out, "k" .. r.arg .. "=" .. v) end
             end

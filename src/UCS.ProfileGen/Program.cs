@@ -144,7 +144,8 @@ Console.WriteLine("Radios (by display):     " + (result.Profile.Radios == null ?
                       $" step {r.ModeStep:0.####} display {string.Join(",", r.Params.Select((p, i) => $"{p}*{(i < r.ParamKhz.Count ? r.ParamKhz[i] : 0)}"))}" +
                       $" digits {string.Join(",", r.Digits.Select(d => $"{d.Khz}kHz x{d.Count} {d.Up}/{d.Down}" + (d.Cursor > 0 ? $"@{d.Cursor}" : "")))}" +
                       (r.PresetUp > 0 ? $" presets {r.PresetCount} key {r.PresetUp}" : "") +
-                      (string.IsNullOrEmpty(r.CursorParam) ? "" : $" cursor {r.CursorParam} key {r.CursorKey}({r.CursorValue}) {r.CursorFirst}..{r.CursorFirst + r.CursorCount - 1}")))));
+                      (string.IsNullOrEmpty(r.CursorParam) ? "" : $" cursor {r.CursorParam} key {r.CursorKey}({r.CursorValue}) {r.CursorFirst}..{r.CursorFirst + r.CursorCount - 1}") +
+                      (r.Toggle is not { } g ? "" : $" toggle {g.Param} from {g.MinKhz}kHz key {g.Key}({g.KeyValue}) at {g.LineParam}={g.LinePos} line key {g.LineKey}({g.LineValue}) {g.LineFirst}..{g.LineFirst + g.LineCount - 1}")))));
 var trim = result.Profile.Trim;
 Console.WriteLine($"Trim commands:           " + (trim == null ? "none" :
                   $"release {trim.Release?.ToString() ?? "-"} / release-end {trim.ReleaseEnd?.ToString() ?? "-"} / set {trim.Set?.ToString() ?? "-"} / reset {trim.Reset?.ToString() ?? "-"}" +
